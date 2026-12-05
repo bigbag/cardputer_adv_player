@@ -122,6 +122,10 @@ Action Input::poll(Screen screen) {
           source = 'r';
           action = Action::Recent;
           break;
+        case 'v':
+          source = 'v';
+          action = Action::Views;
+          break;
 
         default:
           break;

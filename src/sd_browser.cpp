@@ -88,12 +88,42 @@ bool SdBrowser::remount() {
 
 bool SdBrowser::sdOk() const { return sdOk_; }
 
+FileStatus SdBrowser::fileStatus(const char* absPath) {
+  if (!sdOk_) return FileStatus::Unavailable;
+  if (SD.exists(absPath)) return FileStatus::Present;
+#ifndef UNIT_TEST
+  char vfsPath[cfg::kMaxPathLen + 8];
+  if (!makeVfsPath(vfsPath, sizeof(vfsPath), absPath)) return FileStatus::Unavailable;
+  struct stat info{};
+  if (::stat(vfsPath, &info) == 0) return FileStatus::Present;
+  if (errno != ENOENT && errno != ENOTDIR) {
+    sdOk_ = false;
+    return FileStatus::Unavailable;
+  }
+#endif
+  // Probe the card, not only cached directory data, before deleting a bookmark.
+  uint8_t sector[512];
+  File root = SD.open("/");
+  const bool readable = root && root.isDirectory() && SD.readRAW(sector, 0);
+  root.close();
+  if (!readable) {
+    sdOk_ = false;
+    return FileStatus::Unavailable;
+  }
+  return FileStatus::Missing;
+}
+
 bool SdBrowser::listCurrent() {
   count_ = 0;
   truncated_ = false;
   cursor_ = 0;
   scroll_ = 0;
   if (!sdOk_) return false;
+#ifdef UNIT_TEST
+  const bool ok = listCurrentArduino();
+  if (!ok && std::strcmp(path_, "/") == 0) sdOk_ = false;
+  return ok;
+#else
 
   const uint32_t t0 = millis();
 
@@ -183,6 +213,7 @@ bool SdBrowser::listCurrent() {
     return false;
   }
   return true;
+#endif
 }
 
 bool SdBrowser::listCurrentArduino() {
@@ -444,8 +475,9 @@ bool SdBrowser::restoreLocation(const BrowserLocation& location) {
   return restoreLocationInternal(location, true);
 }
 
-bool SdBrowser::restoreLocationPreservingHistory(const BrowserLocation& location) {
+bool SdBrowser::restoreLocationPreservingHistory(const BrowserLocation& location, size_t scroll) {
   const bool restored = restoreLocationInternal(location, false);
+  if (restored) restoreListPosition(cursor_, scroll);
   // A failed temporary restore falls back to root and makes the saved
   // history frames stale.
   if (!restored) history_.clear();

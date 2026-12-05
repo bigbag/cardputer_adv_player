@@ -10,7 +10,6 @@ void App::begin() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(1);
-  M5Cardputer.Display.setFont(&fonts::Font0);
 
   Serial.printf("[app] board=%d\n", static_cast<int>(M5.getBoard()));
 
@@ -43,7 +42,8 @@ void App::begin() {
 
   lastActivityMs_ = millis();
   idleTimeout_.reset(lastActivityMs_);
-  ui_.render(screen_, viewSnapshot(), player_.snapshot(), settings_, input_.locked(), lastActivityMs_, true);
+  ui_.render(navigation_.screen(), viewSnapshot(), player_.snapshot(), settings_,
+             input_.locked(), lastActivityMs_, true, navigation_.selection());
 
 }
 
@@ -57,14 +57,13 @@ void App::applySettings() {
 }
 
 void App::openSettings() {
-  settingsReturn_ = (screen_ == Screen::Settings) ? Screen::Browse : screen_;
-  screen_ = Screen::Settings;
+  navigation_.show(Screen::Settings);
 }
 
 void App::closeSettings() {
   // Settings changes request a save before this method runs.
   applySettings();
-  screen_ = settingsReturn_;
+  navigation_.back();
 }
 
 void App::persistSettings() {
@@ -78,15 +77,27 @@ bool App::updateBookmark(uint32_t nowMs) {
 
   const PlayerSnapshot player = player_.snapshot();
   const bool trackChanged = std::strcmp(currentPath, settings_.lastPath()) != 0;
+  char selectedPath[cfg::kMaxPathLen];
+  const RecentEntry* selected = trackChanged ? settings_.recentEntry(recentCursor_) : nullptr;
+  if (selected) std::strcpy(selectedPath, selected->path);
   const uint32_t position = player.state == PlayState::Done ? 0 : player.positionMs;
   settings_.setLastPath(currentPath);
   settings_.setLastPositionMs(position);
+  if (selected) {
+    for (size_t i = 0; i < settings_.recentCount(); ++i) {
+      if (RecentList::sameDirectory(settings_.recentEntry(i)->path, selectedPath)) {
+        recentCursor_ = i;
+        break;
+      }
+    }
+    if (recentCursor_ >= settings_.recentCount()) recentCursor_ = settings_.recentCount() - 1;
+  }
   return bookmarkCheckpoint_.update(nowMs, player.state, position, trackChanged);
 }
 
 bool App::saveSettings(bool showError) {
   updateBookmark(millis());
-  const bool saved = settings_.save();
+  const bool saved = browser_.sdOk() && settings_.save();
   const uint32_t now = millis();
   bookmarkCheckpoint_.attempted(now, saved);
   if (saved) {
@@ -131,7 +142,7 @@ void App::resumeLastTrack() {
 
   Serial.printf("[app] resume last: %s\n", last);
   if (player_.open(last, settings_.lastPositionMs(), true)) {
-    screen_ = Screen::Playing;
+    navigation_.show(Screen::Playing);
   }
 }
 
@@ -141,8 +152,6 @@ void App::noteActivity(uint32_t nowMs) {
   if (!ui_.displayOn()) {
     ui_.setDisplayOn(true);
     M5Cardputer.Display.setBrightness(settings_.brightness());
-    ui_.render(screen_, viewSnapshot(), player_.snapshot(), settings_, input_.locked(), nowMs, true);
-
   }
 }
 
@@ -179,12 +188,10 @@ void App::loop() {
   if (updateBookmark(millis())) saveSettings(true);
   player_.service();
 
-  Action a = input_.poll(screen_);
-  bool forceUi = false;
+  Action a = input_.poll(navigation_.screen());
   if (a != Action::None) {
     noteActivity(now);
     if (a != Action::ToggleLock) handle(a);
-    forceUi = true;
   }
 
   char errBuf[48];
@@ -192,9 +199,10 @@ void App::loop() {
     noteActivity(now);
     ui_.showToast(errBuf, now);
     if (player_.snapshot().state == PlayState::Error) {
-      if (screen_ == Screen::Browse || screen_ == Screen::Playing) screen_ = Screen::Browse;
+      if (navigation_.screen() == Screen::Browse || navigation_.screen() == Screen::Playing) {
+        navigation_.show(Screen::Browse);
+      }
     }
-    forceUi = true;
   }
   if (updateBookmark(millis())) saveSettings(true);
 
@@ -206,7 +214,8 @@ void App::loop() {
   }
 
   const PlayerSnapshot player = player_.snapshot();
-  ui_.render(screen_, viewSnapshot(), player, settings_, input_.locked(), now, forceUi);
+  ui_.render(navigation_.screen(), viewSnapshot(), player, settings_,
+             input_.locked(), now, false, navigation_.selection());
 
   updateDisplayPower(now);
   updateIdlePower(millis(), player.state);
@@ -215,82 +224,78 @@ void App::loop() {
 }
 
 void App::handle(Action a) {
-  if (a == Action::System) {
-    if (screen_ == Screen::System) {
-      screen_ = systemReturn_;
-    } else {
-      if (screen_ == Screen::Browse) {
-        rememberBrowserLocation();
-        flushBrowserLocation(true);
+  const Screen screen = navigation_.screen();
+  if (a == Action::Views) {
+    if (screen == Screen::Browse) {
+      rememberBrowserLocation();
+      flushBrowserLocation(true);
+    }
+    navigation_.togglePicker();
+    return;
+  }
+  if (screen == Screen::Views) {
+    if (a == Action::VolUp || a == Action::Down) navigation_.movePicker(1);
+    else if (a == Action::VolDown || a == Action::Up) navigation_.movePicker(-1);
+    else if (a == Action::Back) navigation_.back();
+    else if (a == Action::Enter || a == Action::Space) {
+      if (navigation_.selection() == Screen::Playing && player_.currentPath()[0] != '/') {
+        ui_.showToast("Nothing playing", millis());
+      } else {
+        navigation_.acceptPicker();
       }
-      systemReturn_ = screen_;
-      screen_ = Screen::System;
     }
     return;
   }
-  if (screen_ == Screen::System) {
-    if (a == Action::Back) screen_ = systemReturn_;
+  if (a == Action::System) {
+    if (screen == Screen::Browse) {
+      rememberBrowserLocation();
+      flushBrowserLocation(true);
+    }
+    navigation_.toggle(Screen::System);
     return;
   }
-
-  // The Settings key works on the Browse and Playing screens.
-  if (a == Action::Settings && screen_ != Screen::Settings) {
-    if (screen_ == Screen::Browse) {
+  if (screen == Screen::System) {
+    if (a == Action::Back) navigation_.back();
+    return;
+  }
+  if (a == Action::Settings && screen != Screen::Settings) {
+    if (screen == Screen::Browse) {
       rememberBrowserLocation();
       flushBrowserLocation(true);
     }
     openSettings();
     return;
   }
-
-  // P switches between Browse and Playing if the player has a track.
-  if (a == Action::TogglePlayer && screen_ != Screen::Settings) {
-    const char* path = player_.currentPath();
-    const bool hasTrack = path && path[0] == '/';
-    if (screen_ == Screen::Playing) {
-      screen_ = Screen::Browse;
-    } else if (hasTrack) {
-      rememberBrowserLocation();
-      flushBrowserLocation(true);
-      screen_ = Screen::Playing;
+  if (a == Action::TogglePlayer && screen != Screen::Settings) {
+    if (screen == Screen::Playing) {
+      navigation_.show(Screen::Browse);
+    } else if (player_.currentPath()[0] == '/') {
+      if (screen == Screen::Browse) {
+        rememberBrowserLocation();
+        flushBrowserLocation(true);
+      }
+      navigation_.show(Screen::Playing);
     } else {
       ui_.showToast("Nothing playing", millis());
     }
     return;
   }
-
-  if (a == Action::Recent && screen_ != Screen::Settings) {
-    if (screen_ == Screen::Recent) {
-      screen_ = recentReturn_;
-    } else {
-      if (screen_ == Screen::Browse) {
-        rememberBrowserLocation();
-        flushBrowserLocation(true);
-      }
-      recentReturn_ = screen_;
-      if (recentCursor_ >= settings_.recentCount()) recentCursor_ = 0;
-      screen_ = Screen::Recent;
+  if (a == Action::Recent && screen != Screen::Settings) {
+    if (screen == Screen::Browse) {
+      rememberBrowserLocation();
+      flushBrowserLocation(true);
     }
+    navigation_.toggle(Screen::Recent);
+    if (recentCursor_ >= settings_.recentCount()) recentCursor_ = 0;
     return;
   }
-
-
-  switch (screen_) {
-    case Screen::Browse:
-      handleBrowse(a);
-      break;
-    case Screen::Playing:
-      handlePlaying(a);
-      break;
-    case Screen::Settings:
-      handleSettings(a);
-      break;
+  switch (screen) {
+    case Screen::Browse: handleBrowse(a); break;
+    case Screen::Playing: handlePlaying(a); break;
+    case Screen::Settings: handleSettings(a); break;
+    case Screen::Recent: handleRecent(a); break;
     case Screen::System:
-      break;
-    case Screen::Recent:
-      handleRecent(a);
-      break;
-
+    case Screen::Views: break;
   }
 }
 
@@ -305,7 +310,8 @@ void App::handleBrowse(Action a) {
     case Action::Enter: {
       if (!browser_.sdOk()) {
         Serial.println("[app] SD retry");
-        player_.stop();
+        player_.clearTrack();
+        bookmarkCheckpoint_ = {};
         if (browser_.remount()) {
           settings_.load();
           applySettings();
@@ -339,7 +345,7 @@ void App::handleBrowse(Action a) {
 
   // A successful file selection switches to the Playing screen.
   // playSelection() records the browser location before it starts playback.
-  if (screen_ == Screen::Browse &&
+  if (navigation_.screen() == Screen::Browse &&
       (a == Action::Up || a == Action::Down || a == Action::Enter ||
        a == Action::Space || a == Action::Back)) {
     rememberBrowserLocation();
@@ -378,7 +384,7 @@ void App::handlePlaying(Action a) {
       player_.prevTrack();
       break;
     case Action::Back:
-      screen_ = Screen::Browse;
+      navigation_.show(Screen::Browse);
       break;
     default:
       break;
@@ -488,7 +494,7 @@ void App::playSelection() {
   Serial.printf("[app] play %s\n", absPath);
   if (player_.open(absPath, startPosition)) {
     flushBrowserLocation(true);
-    screen_ = Screen::Playing;
+    navigation_.show(Screen::Playing);
   }
 }
 
@@ -506,7 +512,7 @@ void App::handleRecent(Action a) {
       playRecent();
       break;
     case Action::Back:
-      screen_ = recentReturn_;
+      navigation_.back();
       break;
     default:
       break;
@@ -521,12 +527,14 @@ void App::playRecent() {
   path[sizeof(path) - 1] = '\0';
   const uint32_t startPosition = e->positionMs;
 
-  if (!browser_.sdOk()) {
+  const FileStatus status = browser_.fileStatus(path);
+  if (status == FileStatus::Unavailable) {
     ui_.showToast("No SD card", millis());
     return;
   }
-  if (!SD.exists(path)) {
+  if (status == FileStatus::Missing) {
     ui_.showToast("Missing", millis());
+    if (std::strcmp(player_.currentPath(), path) == 0) player_.clearTrack();
     settings_.removeRecent(recentCursor_);
     if (recentCursor_ >= settings_.recentCount() && recentCursor_ > 0) {
       --recentCursor_;
@@ -540,32 +548,32 @@ void App::playRecent() {
   if (player_.open(path, startPosition)) {
     if (browser_.revealPlayedFile(path)) rememberBrowserLocation();
     saveSettings(true);
-    screen_ = Screen::Playing;
+    navigation_.show(Screen::Playing);
   }
 }
 
 BrowseSnapshot App::viewSnapshot() {
-  return screen_ == Screen::Recent ? recentSnapshot() : browser_.snapshot();
+  return navigation_.screen() == Screen::Recent ? recentSnapshot() : browser_.snapshot();
 }
 
 BrowseSnapshot App::recentSnapshot() {
   const size_t n = settings_.recentCount();
-  if (recentCursor_ >= n) recentCursor_ = n > 0 ? n - 1 : 0;
+  BrowserHistory::clampPosition(n, cfg::kRecentVisibleRows, &recentCursor_, &recentScroll_);
   for (size_t i = 0; i < n; ++i) {
     const RecentEntry* e = settings_.recentEntry(i);
     recentEntries_[i] = {};
     if (!e) continue;
-    path::fileName(recentEntries_[i].name, sizeof(recentEntries_[i].name), e->path);
-    recentEntries_[i].kind = path::kindFromName(recentEntries_[i].name);
+    std::strcpy(recentEntries_[i].name, e->path);
+    recentEntries_[i].kind = path::kindFromName(e->path);
   }
   BrowseSnapshot b{};
   std::strncpy(b.path, "Recent", sizeof(b.path) - 1);
   b.entries = recentEntries_;
   b.count = n;
   b.cursor = recentCursor_;
-  b.scroll = 0;
+  b.scroll = recentScroll_;
   b.truncated = false;
-  b.sdOk = true;
+  b.sdOk = browser_.sdOk();
   return b;
 }
 

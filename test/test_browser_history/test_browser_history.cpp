@@ -41,10 +41,19 @@ void test_clear_and_capacity_are_safe() {
   for (size_t i = 0; i < BrowserHistory::kCapacity; ++i) {
     TEST_ASSERT_TRUE(history.push("/A", i, i));
   }
-  TEST_ASSERT_FALSE(history.push("/overflow", 0, 0));
+  TEST_ASSERT_TRUE(history.push("/overflow", 42, 36));
   BrowserHistoryFrame frame{};
+  TEST_ASSERT_EQUAL_UINT(16, history.size());
+  TEST_ASSERT_TRUE(history.peek(&frame));
+  TEST_ASSERT_EQUAL_STRING("/overflow", frame.path);
+  TEST_ASSERT_EQUAL_UINT(42, frame.cursor);
+  history.discardTop();
+  for (size_t i = 15; i > 0; --i) {
+    TEST_ASSERT_TRUE(history.peek(&frame));
+    TEST_ASSERT_EQUAL_UINT(i, frame.cursor);
+    history.discardTop();
+  }
   TEST_ASSERT_FALSE(history.peek(&frame));
-  TEST_ASSERT_EQUAL_UINT(0, history.size());
 
   TEST_ASSERT_TRUE(history.push("/A", 0, 0));
   history.clear();

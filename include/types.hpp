@@ -2,7 +2,7 @@
 #include "config.hpp"
 #include <cstdint>
 
-enum class Screen : uint8_t { Browse, Playing, Settings, System, Recent };
+enum class Screen : uint8_t { Browse, Playing, Settings, System, Recent, Views };
 
 enum class EntryKind : uint8_t { Dir, Mp3, Wav };
 enum class PlayState : uint8_t { Idle, Playing, Paused, Done, Error };
@@ -32,7 +32,7 @@ struct BrowserLocation {
 
 struct PlayerSnapshot {
   PlayState state;
-  char fileName[cfg::kMaxNameLen];
+  char path[cfg::kMaxPathLen];
   uint32_t positionMs;
   uint32_t durationMs;
   int volumePercent;

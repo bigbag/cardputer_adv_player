@@ -9,6 +9,7 @@
 #include "types.hpp"
 #include "idle_timeout.hpp"
 #include "bookmark_checkpoint.hpp"
+#include "view_navigation.hpp"
 #include <cstdint>
 
 class App {
@@ -48,11 +49,9 @@ class App {
   Settings settings_;
   Ui ui_;
   Input input_;
-  Screen screen_ = Screen::Browse;
-  Screen settingsReturn_ = Screen::Browse;
-  Screen systemReturn_ = Screen::Browse;
-  Screen recentReturn_ = Screen::Browse;
+  ViewNavigation navigation_;
   size_t recentCursor_ = 0;
+  size_t recentScroll_ = 0;
   DirEntry recentEntries_[cfg::kRecentCount]{};
 
   uint32_t lastActivityMs_ = 0;

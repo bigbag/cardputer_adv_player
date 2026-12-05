@@ -37,10 +37,13 @@ constexpr int kSdMiso = 39;
 constexpr uint32_t kSdSpiHz = 4000000;
 
 // UI layout
-constexpr int kHintBarH = 12;
-constexpr int kListRowH = 14;
-constexpr int kMaxVisibleRows = 7;
-constexpr int kBatteryWidgetW = 60;
+constexpr int kHintBarH = 18;
+constexpr int kHeaderH = 18;
+constexpr int kRecentRowH = 33;
+constexpr int kRecentVisibleRows = 3;
+constexpr int kListRowH = 19;
+constexpr int kMaxVisibleRows = 5;
+constexpr int kBatteryWidgetW = 72;
 constexpr uint32_t kBatteryUpdateMs = 5000;
 constexpr uint32_t kBatterySampleMs = 20;
 constexpr uint8_t kBatterySamples = 16;

@@ -369,7 +369,9 @@ The decode step does not run on the UI task:
   on startup, paused until the user plays it. It keeps the Browser state.
   Selecting the bookmarked file in Browse also resumes it.
   Next, Previous, and Auto-next open tracks at zero.
-- **Recent** — the list stores up to five file paths. Each file keeps its own path.
+- **Recent** — the list stores one file and resume position per parent folder.
+  It keeps up to five folders. A new chapter replaces its folder's entry.
+  Playing a file moves that folder to the front. Old duplicate folders merge on load.
   A successful selection opens that file's folder and selects the file.
   The browser saves the previous folder, cursor, and scroll.
   The next Back in Browse restores that saved view.

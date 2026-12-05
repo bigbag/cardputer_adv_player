@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+using String = std::string;
+
 static constexpr const char* FILE_READ = "r";
 static constexpr const char* FILE_WRITE = "w";
 
@@ -29,7 +31,14 @@ inline NativeSerial Serial;
 class File {
  public:
   File() = default;
-  explicit operator bool() const { return data_ != nullptr; }
+  explicit operator bool() const { return data_ != nullptr || directory_; }
+  bool isDirectory() const { return directory_; }
+  String getNextFileName(bool* isDir) {
+    if (entry_ >= entries_.size()) return {};
+    const auto& item = entries_[entry_++];
+    *isDir = item.second;
+    return item.first;
+  }
 
   size_t write(const uint8_t* buf, size_t n) {
     if (!writable_ || data_ == nullptr || n == 0) return 0;
@@ -57,15 +66,21 @@ class File {
     data_ = nullptr;
     shortWrites_ = nullptr;
     writable_ = false;
+    directory_ = false;
   }
 
  private:
   friend class SDClass;
   File(std::vector<uint8_t>* data, int* shortWrites, bool writable)
       : data_(data), shortWrites_(shortWrites), writable_(writable) {}
+  explicit File(std::vector<std::pair<std::string, bool>> entries)
+      : directory_(true), entries_(std::move(entries)) {}
 
   std::vector<uint8_t>* data_ = nullptr;
   int* shortWrites_ = nullptr;
   size_t pos_ = 0;
   bool writable_ = false;
+  bool directory_ = false;
+  std::vector<std::pair<std::string, bool>> entries_;
+  size_t entry_ = 0;
 };

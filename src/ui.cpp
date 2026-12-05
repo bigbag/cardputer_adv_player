@@ -1,21 +1,36 @@
 #include "ui.hpp"
 #include "config.hpp"
+#include "path_utils.hpp"
+#include "view_navigation.hpp"
 #include <M5Cardputer.h>
 #include <esp_timer.h>
 #include <cstdio>
 #include <cstring>
 
-static void drawFileText(char* text, int x, int y, int right = cfg::kScreenW - 2) {
+static constexpr int kTextLineHeight = 16;
+static uint16_t textPixels[cfg::kScreenW * kTextLineHeight];
+static M5Canvas textCanvas;
+
+static void drawFileText(char* text, int x, int y, int right = cfg::kScreenW - 2,
+                         bool tail = false) {
   auto& d = M5Cardputer.Display;
-  const auto* previousFont = d.getFont();
-  d.setFont(&fonts::efontJA_10);
   const int width = right - x;
   if (d.textWidth(text) > width) {
-    const int end = d.textLength(text, width - d.textWidth("...") + 1);
-    std::strcpy(text + end, "...");
+    const int available = width - d.textWidth("...");
+    if (tail) {
+      size_t start = 0;
+      do {
+        ++start;
+        while ((static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) ++start;
+      } while (d.textWidth(text + start) > available);
+      std::memmove(text + 3, text + start, std::strlen(text + start) + 1);
+      std::memcpy(text, "...", 3);
+    } else {
+      const int end = d.textLength(text, available + 1);
+      std::strcpy(text + end, "...");
+    }
   }
   d.drawString(text, x, y);
-  d.setFont(previousFont);
 }
 
 static bool toastDeadlineReached(uint32_t nowMs, uint32_t expiresAtMs) {
@@ -30,7 +45,12 @@ void Ui::begin() {
   d.setBrightness(cfg::kDisplayBrightness);
   d.fillScreen(theme_.bg);
   d.setTextSize(1);
+  d.setFont(&fonts::efontJA_16);
   d.setAttribute(lgfx::attribute_t::utf8_switch, true);
+  textCanvas.setBuffer(textPixels, cfg::kScreenW, kTextLineHeight, 16);
+  textCanvas.setTextSize(1);
+  textCanvas.setFont(&fonts::efontJA_16);
+  textCanvas.setAttribute(lgfx::attribute_t::utf8_switch, true);
   hasLastBrowse_ = false;
   hasLastPlayer_ = false;
   hasLastSettings_ = false;
@@ -59,6 +79,7 @@ void Ui::setDisplayOn(bool on) {
     hasLastPlayer_ = false;
     hasLastSettings_ = false;
     battery_ = {};
+    wakeRedraw_ = true;
   } else {
     d.setBrightness(0);
   }
@@ -92,7 +113,7 @@ bool Ui::playerChromeChanged(const PlayerSnapshot& p) const {
   if (!hasLastPlayer_) return true;
   if (p.state != lastPlayer_.state) return true;
   if (p.volumePercent != lastPlayer_.volumePercent) return true;
-  if (std::strcmp(p.fileName, lastPlayer_.fileName) != 0) return true;
+  if (std::strcmp(p.path, lastPlayer_.path) != 0) return true;
   return false;
 }
 
@@ -162,7 +183,8 @@ bool Ui::render(Screen screen,
                 const Settings& settings,
                 bool locked,
                 uint32_t nowMs,
-                bool force) {
+                bool force,
+                Screen selectedView) {
   if (!displayOn_) {
     if (toastDeadlineReached(nowMs, toast_.expiresAtMs)) {
       toast_.expiresAtMs = 0;
@@ -170,41 +192,45 @@ bool Ui::render(Screen screen,
     }
     return false;
   }
+  force = force || wakeRedraw_;
+  wakeRedraw_ = false;
   if (locked != locked_) {
     locked_ = locked;
     force = true;
   }
-
   const int previousBatteryMv = battery_.millivolts();
   const int previousBatteryLevel = battery_.level();
-  if (battery_.due(nowMs)) {
-    battery_.addSample(nowMs, M5.Power.getBatteryVoltage());
-  }
+  if (battery_.due(nowMs)) battery_.addSample(nowMs, M5.Power.getBatteryVoltage());
   const bool batteryChanged = battery_.level() != previousBatteryLevel;
   const bool batteryVoltageChanged = battery_.millivolts() != previousBatteryMv;
 
-  // Read the selected theme from settings. Apply theme changes immediately.
-  bool themeChanged = false;
-  if (theme_.name != settings.theme().name) {
-    applyTheme(settings.theme());
-    themeChanged = true;
-    hasLastBrowse_ = false;
-    hasLastPlayer_ = false;
-    hasLastSettings_ = false;
-    lastHint_[0] = '\0';
+  const bool themeChanged = theme_.name != settings.theme().name;
+  if (themeChanged) applyTheme(settings.theme());
+  const bool screenSwitch = screen != lastScreen_;
+  bool selectionChanged = screenSwitch || themeChanged || force;
+  if (screen == Screen::Browse || screen == Screen::Recent) {
+    selectionChanged = selectionChanged || !hasLastBrowse_ || browse.cursor != lastCursor_ ||
+        browse.count != lastCount_ || std::strcmp(browse.path, lastPath_) != 0;
+    if (!selectionChanged && browse.entries && browse.cursor < browse.count) {
+      selectionChanged = std::strcmp(browse.entries[browse.cursor].name,
+                                     lastEntries_[lastCursor_].name) != 0;
+    }
+  } else if (screen == Screen::Playing) {
+    selectionChanged = selectionChanged || !hasLastPlayer_ ||
+                       std::strcmp(player.path, lastPlayer_.path) != 0;
   }
-
-  const bool toastAppeared = (toast_.expiresAtMs != 0 && toast_.expiresAtMs != lastToastExp_);
-  const bool toastExpired =
-      (lastToastExp_ != 0 &&
-       (toast_.expiresAtMs == 0 || toastDeadlineReached(nowMs, toast_.expiresAtMs)));
-
-  if (toastDeadlineReached(nowMs, toast_.expiresAtMs)) {
-    toast_.expiresAtMs = 0;
+  if (selectionChanged) {
+    textStartedMs_ = nowMs;
+    lastScrollDrawMs_ = nowMs;
+    scrolling_ = false;
   }
+  textTick_ = scrolling_ && nowMs - lastScrollDrawMs_ >= 80;
 
-  const bool screenSwitch = (screen != lastScreen_);
-  bool dirty = force || themeChanged || screenSwitch || toastAppeared || toastExpired;
+  const bool toastAppeared = toast_.expiresAtMs != 0 && toast_.expiresAtMs != lastToastExp_;
+  const bool toastExpired = lastToastExp_ != 0 &&
+      (toast_.expiresAtMs == 0 || toastDeadlineReached(nowMs, toast_.expiresAtMs));
+  if (toastDeadlineReached(nowMs, toast_.expiresAtMs)) toast_.expiresAtMs = 0;
+  bool dirty = force || themeChanged || screenSwitch || toastAppeared || toastExpired || textTick_;
   bool progressOnly = false;
   if (!dirty) {
     if (screen == Screen::Browse) {
@@ -212,246 +238,223 @@ bool Ui::render(Screen screen,
     } else if (screen == Screen::Recent) {
       dirty = browseChanged(browse) || recentTimesChanged(settings);
     } else if (screen == Screen::Playing) {
-      if (playerChromeChanged(player)) {
-        dirty = true;
-      } else if (playerChanged(player)) {
-        dirty = true;
-        progressOnly = hasLastPlayer_;
-      }
+      dirty = playerChanged(player);
+      progressOnly = dirty && !playerChromeChanged(player);
     } else if (screen == Screen::Settings) {
       dirty = settingsChanged(settings);
     } else if (screen == Screen::System) {
       dirty = batteryVoltageChanged || nowMs - lastSystemMs_ >= 1000 ||
               browse.sdOk != lastSdOk_;
+    } else if (screen == Screen::Views) {
+      dirty = selectedView != lastSelectedView_ ||
+              (player.path[0] != '\0') != (lastPlayer_.path[0] != '\0');
     }
   }
-
   if (!dirty) {
     if (batteryChanged) drawBattery();
     return batteryChanged;
   }
-
-  auto& d = M5Cardputer.Display;
-
   if (screenSwitch || themeChanged) {
-    d.fillScreen(theme_.bg);
+    M5Cardputer.Display.fillScreen(theme_.bg);
     hasLastBrowse_ = false;
     hasLastPlayer_ = false;
     hasLastSettings_ = false;
     lastHint_[0] = '\0';
-    progressOnly = false;
   }
   lastScreen_ = screen;
-
+  const bool full = force || screenSwitch || themeChanged || toastExpired ||
+                    (toastAppeared && lastToastExp_ != 0);
   if (screen == Screen::Browse) {
-    const bool full = !hasLastBrowse_ || force || screenSwitch || toastExpired;
-    drawBrowse(browse, full);
+    drawBrowse(browse, full || !hasLastBrowse_, nowMs);
     rememberBrowse(browse);
   } else if (screen == Screen::Recent) {
-    const bool full = !hasLastBrowse_ || force || screenSwitch || toastExpired;
-    drawRecent(browse, settings, full);
+    drawRecent(browse, settings, full || !hasLastBrowse_, nowMs);
     rememberBrowse(browse);
     rememberRecentTimes(settings);
-
-
   } else if (screen == Screen::Playing) {
-    if (progressOnly) {
-      drawPlayingProgress(player);
-      rememberPlayer(player);
-    } else {
-      const bool full = !hasLastPlayer_ || force || screenSwitch || toastExpired;
-      drawPlaying(player, full);
-      rememberPlayer(player);
-    }
+    if (progressOnly) drawPlayingProgress(player);
+    else drawPlaying(player, full || !hasLastPlayer_, nowMs);
+    rememberPlayer(player);
   } else if (screen == Screen::Settings) {
     drawSettings(settings);
     rememberSettings(settings);
   } else if (screen == Screen::System) {
-    drawSystem(browse, nowMs, force || screenSwitch || themeChanged || toastExpired);
+    drawSystem(browse, nowMs, full);
     lastSdOk_ = browse.sdOk;
+  } else if (screen == Screen::Views) {
+    drawViews(selectedView, player.path[0] != '\0');
+    lastSelectedView_ = selectedView;
+    rememberPlayer(player);
   }
-
-  if (!progressOnly || batteryChanged) drawBattery();
+  if ((!progressOnly && !textTick_) || full || batteryChanged) drawBattery();
   drawToastIfAny(nowMs);
   lastToastExp_ = toast_.expiresAtMs;
+  lastScrollDrawMs_ = nowMs;
   return true;
 }
 
-void Ui::drawBrowse(const BrowseSnapshot& b, bool full) {
+void Ui::drawHeader(const char* text, bool path) {
   auto& d = M5Cardputer.Display;
+  d.fillRect(0, 0, cfg::kScreenW, cfg::kHeaderH, theme_.bg);
+  d.setTextColor(theme_.fg, theme_.bg);
+  if (path) {
+    char label[cfg::kMaxPathLen + 4];
+    std::snprintf(label, sizeof(label), "%s", text);
+    drawFileText(label, 4, 1, cfg::kScreenW - cfg::kBatteryWidgetW - 2, true);
+  } else {
+    d.drawString(text, 4, 1);
+  }
+}
 
+void Ui::drawSelectedText(char* text, int x, int y, int right, uint16_t fg, uint16_t bg,
+                          bool redraw, uint32_t nowMs) {
+  auto& d = M5Cardputer.Display;
+  const int overflow = d.textWidth(text) - (right - x);
+  int offset = 0;
+  if (overflow > 0) {
+    scrolling_ = true;
+    const uint32_t elapsed = nowMs - textStartedMs_;
+    if (elapsed >= 1200) {
+      const int phase = (((elapsed - 1200) / 80) * 3) % (2 * (overflow + 15));
+      if (phase <= overflow) offset = phase;
+      else if (phase <= overflow + 15) offset = overflow;
+      else {
+        offset = 2 * overflow + 15 - phase;
+        if (offset < 0) offset = 0;
+      }
+    }
+  }
+  if (!redraw && (overflow <= 0 || nowMs - textStartedMs_ < 1200)) return;
+  textCanvas.fillSprite(bg);
+  textCanvas.setTextColor(fg, bg);
+  textCanvas.drawString(text, -offset, 0);
+  d.setClipRect(x, y, right - x, d.fontHeight());
+  textCanvas.pushSprite(&d, x, y);
+  d.waitDMA();
+  d.clearClipRect();
+}
+
+void Ui::drawBrowse(const BrowseSnapshot& b, bool full, uint32_t nowMs) {
+  auto& d = M5Cardputer.Display;
   if (!b.sdOk) {
     if (full || lastSdOk_) {
       d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
+      drawHeader("Browse");
       d.setTextColor(theme_.fg, theme_.bg);
       d.drawString("No SD card", 4, cfg::kScreenH / 2 - 10);
-      d.setTextColor(theme_.dim, theme_.bg);
       d.drawString("FAT32 only (not exFAT)", 4, cfg::kScreenH / 2 + 6);
     }
-    drawHint("Ent retry  S set  I sys");
+    drawHint("Ent retry  V views");
     return;
   }
-
   if (full || std::strcmp(b.path, lastPath_) != 0 || !lastSdOk_) {
-    d.fillRect(0, 0, cfg::kScreenW, 11, theme_.bg);
-    d.setTextColor(theme_.dim, theme_.bg);
     char pathBuf[cfg::kMaxPathLen + 4];
-    snprintf(pathBuf, sizeof(pathBuf), "SD:%s", b.path);
-    drawFileText(pathBuf, 2, 1, cfg::kScreenW - cfg::kBatteryWidgetW - 2);
+    std::snprintf(pathBuf, sizeof(pathBuf), "SD:%s", b.path);
+    drawHeader(pathBuf, true);
   }
-
-  const int listY = 12;
-  size_t visible = (b.count > b.scroll) ? (b.count - b.scroll) : 0;
-  if (visible > static_cast<size_t>(cfg::kMaxVisibleRows)) {
-    visible = cfg::kMaxVisibleRows;
-  }
-
-  const bool listIdentityChanged =
-      full || !hasLastBrowse_ || b.scroll != lastScroll_ || b.count != lastCount_ ||
-      std::strcmp(b.path, lastPath_) != 0 || !lastSdOk_;
-
-  for (size_t i = 0; i < static_cast<size_t>(cfg::kMaxVisibleRows); ++i) {
-    const int y = listY + static_cast<int>(i) * cfg::kListRowH;
-    const bool rowVisible = (i < visible);
-    const size_t idx = b.scroll + i;
-
-    bool needRow = listIdentityChanged;
-    if (!needRow && rowVisible && hasLastBrowse_) {
-      const size_t oldIdx = lastScroll_ + i;
-      const size_t oldVis =
-          (lastCount_ > lastScroll_) ? (lastCount_ - lastScroll_) : 0;
-      const bool wasVisible =
-          (i < oldVis && i < static_cast<size_t>(cfg::kMaxVisibleRows));
-      const bool selNow = rowVisible && (idx == b.cursor);
-      const bool selWas = wasVisible && (oldIdx == lastCursor_);
-      if (selNow != selWas) needRow = true;
-      if (!needRow && wasVisible && b.entries) {
-        if (b.entries[idx].kind != lastEntries_[oldIdx].kind ||
-            std::strcmp(b.entries[idx].name, lastEntries_[oldIdx].name) != 0) {
-          needRow = true;
-        }
-      }
-      if (!wasVisible) needRow = true;
-    } else if (!needRow && !rowVisible && hasLastBrowse_) {
-      const size_t oldVis =
-          (lastCount_ > lastScroll_) ? (lastCount_ - lastScroll_) : 0;
-      if (i < oldVis) needRow = true;
+  const bool listChanged = full || b.scroll != lastScroll_ || b.count != lastCount_ ||
+                          std::strcmp(b.path, lastPath_) != 0 || !lastSdOk_;
+  for (size_t row = 0; row < static_cast<size_t>(cfg::kMaxVisibleRows); ++row) {
+    const size_t i = b.scroll + row;
+    const int y = cfg::kHeaderH + row * cfg::kListRowH;
+    const bool visible = i < b.count && b.entries;
+    const bool selected = visible && i == b.cursor;
+    bool changed = listChanged;
+    if (!changed && visible) {
+      changed = selected != (i == lastCursor_) ||
+                b.entries[i].kind != lastEntries_[i].kind ||
+                std::strcmp(b.entries[i].name, lastEntries_[i].name) != 0;
     }
-
-    if (!needRow) continue;
-
-    if (rowVisible && b.entries) {
-      const bool selected = (idx == b.cursor);
-      const uint16_t bg = selected ? theme_.selectBg : theme_.bg;
-      const uint16_t fg = selected ? theme_.selectFg : theme_.fg;
-      d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, bg);
-      d.setTextColor(fg, bg);
-      char rowBuf[cfg::kMaxNameLen + 2];
-      if (b.entries[idx].kind == EntryKind::Dir) {
-        snprintf(rowBuf, sizeof(rowBuf), "%s/", b.entries[idx].name);
-      } else {
-        snprintf(rowBuf, sizeof(rowBuf), "%s", b.entries[idx].name);
-      }
-      drawFileText(rowBuf, 4, y + 2);
-    } else {
-      d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, theme_.bg);
-    }
+    if (!changed && !(selected && textTick_)) continue;
+    const uint16_t bg = selected ? theme_.selectBg : theme_.bg;
+    const uint16_t fg = selected ? theme_.selectFg : theme_.fg;
+    if (changed) d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, bg);
+    if (!visible) continue;
+    d.setTextColor(fg, bg);
+    const bool directory = b.entries[i].kind == EntryKind::Dir;
+    const int right = cfg::kScreenW - (directory ? 14 : 2);
+    char name[cfg::kMaxNameLen];
+    std::strcpy(name, b.entries[i].name);
+    if (selected) drawSelectedText(name, 4, y + 2, right, fg, bg, changed, nowMs);
+    else drawFileText(name, 4, y + 2, right);
+    if (directory && changed) d.drawString("/", cfg::kScreenW - 10, y + 2);
   }
-
   if (b.count == 0 && (full || lastCount_ != 0)) {
-    d.setTextColor(theme_.dim, theme_.bg);
-    d.drawString("(empty)", 4, listY + 2);
+    d.setTextColor(theme_.fg, theme_.bg);
+    d.drawString("Folder is empty", 4, cfg::kHeaderH + 2);
   }
-
-  const int truncY = cfg::kScreenH - cfg::kHintBarH - 10;
-  if (b.truncated) {
-    d.setTextColor(theme_.dim, theme_.bg);
-    d.drawString("* truncated", 2, truncY);
-  } else if (lastTruncated_) {
-    d.fillRect(0, truncY, cfg::kScreenW, 10, theme_.bg);
-  }
-
-  drawHint(";. move  P play  R rec  S set");
-
+  char hint[40];
+  std::snprintf(hint, sizeof(hint), "Ent Open  V Views %u/%u%s",
+                static_cast<unsigned>(b.count > 0 ? b.cursor + 1 : 0),
+                static_cast<unsigned>(b.count), b.truncated ? "*" : "");
+  drawHint(hint);
 }
 
-void Ui::drawRecent(const BrowseSnapshot& b, const Settings& s, bool full) {
+void Ui::drawRecent(const BrowseSnapshot& b, const Settings& s, bool full, uint32_t nowMs) {
+  static_assert(cfg::kHeaderH + cfg::kRecentVisibleRows * cfg::kRecentRowH <=
+                cfg::kScreenH - cfg::kHintBarH, "Recent rows overlap the hint bar");
   auto& d = M5Cardputer.Display;
-
-  if (full || std::strcmp(b.path, lastPath_) != 0) {
-    d.fillRect(0, 0, cfg::kScreenW, 11, theme_.bg);
-    d.setTextColor(theme_.dim, theme_.bg);
-    d.drawString("Recent", 2, 1);
+  if (full || b.cursor != lastCursor_ || b.count != lastCount_) {
+    char header[24];
+    std::snprintf(header, sizeof(header), "Recent %u/%u",
+                  static_cast<unsigned>(b.count > 0 ? b.cursor + 1 : 0),
+                  static_cast<unsigned>(b.count));
+    drawHeader(header);
   }
-
-  const int listY = 12;
-  const int timeRight = cfg::kScreenW - 2;
-  const int nameRight = cfg::kScreenW - 56;
-
-
-  for (size_t i = 0; i < static_cast<size_t>(cfg::kMaxVisibleRows); ++i) {
-    const int y = listY + static_cast<int>(i) * cfg::kListRowH;
-    const bool rowVisible = (i < b.count);
-    bool needRow = full || !hasLastBrowse_ || b.count != lastCount_;
-    if (!needRow && rowVisible && hasLastBrowse_) {
-      const bool selNow = (i == b.cursor);
-      const bool selWas = (i == lastCursor_);
-      if (selNow != selWas) needRow = true;
-      if (!needRow && b.entries) {
-        if (std::strcmp(b.entries[i].name, lastEntries_[i].name) != 0) needRow = true;
-      }
-      if (!needRow) {
-        const RecentEntry* e = s.recentEntry(i);
-        const uint32_t pos = e ? e->positionMs : 0;
-        if (i >= lastRecentCount_ || pos / 1000 != lastRecentPos_[i] / 1000) {
-          needRow = true;
-        }
-      }
-
-    } else if (!needRow && !rowVisible && hasLastBrowse_) {
-      if (i < lastCount_) needRow = true;
+  for (size_t row = 0; row < static_cast<size_t>(cfg::kRecentVisibleRows); ++row) {
+    const size_t i = b.scroll + row;
+    const int y = cfg::kHeaderH + row * cfg::kRecentRowH;
+    const bool visible = i < b.count && b.entries;
+    const bool selected = visible && i == b.cursor;
+    const RecentEntry* entry = s.recentEntry(i);
+    const bool timeChanged = visible && entry && entry->positionMs / 1000 != lastRecentPos_[i] / 1000;
+    bool changed = full || b.count != lastCount_ || b.scroll != lastScroll_;
+    if (!changed && visible) {
+      changed = selected != (i == lastCursor_) ||
+                std::strcmp(b.entries[i].name, lastEntries_[i].name) != 0 ||
+                (!selected && timeChanged);
     }
-
-    if (!needRow) continue;
-
-    if (rowVisible && b.entries) {
-      const bool selected = (i == b.cursor);
-      const uint16_t bg = selected ? theme_.selectBg : theme_.bg;
-      const uint16_t fg = selected ? theme_.selectFg : theme_.fg;
-      d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, bg);
-      d.setTextColor(fg, bg);
-      char rowBuf[cfg::kMaxNameLen];
-      std::snprintf(rowBuf, sizeof(rowBuf), "%s", b.entries[i].name);
-      drawFileText(rowBuf, 4, y + 2, nameRight);
-      const RecentEntry* e = s.recentEntry(i);
-      if (e) {
-        const uint32_t sec = e->positionMs / 1000;
-        char timeBuf[16];
-        std::snprintf(timeBuf, sizeof(timeBuf), "%02lu:%02lu",
-                      static_cast<unsigned long>(sec / 60),
-                      static_cast<unsigned long>(sec % 60));
-
-        const int tw = d.textWidth(timeBuf);
-        d.drawString(timeBuf, timeRight - tw, y + 2);
-      }
-    } else {
-      d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, theme_.bg);
+    if (!changed && !timeChanged && !(selected && textTick_)) continue;
+    const uint16_t bg = selected ? theme_.selectBg : theme_.bg;
+    const uint16_t fg = selected ? theme_.selectFg : theme_.fg;
+    if (changed) d.fillRect(0, y, cfg::kScreenW, cfg::kRecentRowH, bg);
+    if (!visible) continue;
+    char name[cfg::kMaxNameLen];
+    char directory[cfg::kMaxPathLen];
+    path::fileName(name, sizeof(name), b.entries[i].name);
+    path::parent(directory, sizeof(directory), b.entries[i].name);
+    char time[16]{};
+    if (entry) {
+      const uint32_t seconds = entry->positionMs / 1000;
+      std::snprintf(time, sizeof(time), "%02lu:%02lu",
+                    static_cast<unsigned long>(seconds / 60),
+                    static_cast<unsigned long>(seconds % 60));
     }
+    const int timeX = cfg::kScreenW - 2 - d.textWidth(time);
+    const int nameRight = entry ? timeX - 6 : cfg::kScreenW - 2;
+    d.setTextColor(fg, bg);
+    if (selected) drawSelectedText(name, 4, y, nameRight, fg, bg, changed || timeChanged, nowMs);
+    else drawFileText(name, 4, y, nameRight);
+    if (entry && (changed || timeChanged)) {
+      if (!changed) d.fillRect(nameRight, y, cfg::kScreenW - 2 - nameRight, d.fontHeight(), bg);
+      d.drawString(time, timeX, y);
+    }
+    const int directoryY = y + d.fontHeight();
+    if (selected) drawSelectedText(directory, 4, directoryY, cfg::kScreenW - 2, fg, bg, changed, nowMs);
+    else drawFileText(directory, 4, directoryY, cfg::kScreenW - 2, true);
   }
-
   if (b.count == 0 && (full || lastCount_ != 0)) {
-    d.setTextColor(theme_.dim, theme_.bg);
-    d.drawString("(empty)", 4, listY + 2);
+    d.setTextColor(theme_.fg, theme_.bg);
+    d.drawString("No recent files", 4, cfg::kHeaderH + 2);
   }
-
-  drawHint(";. move  Ent play  R back");
+  drawHint(b.sdOk ? ";. Move  Ent Play  V Views" : "No SD: V Views > Browse");
 }
 
 
 void Ui::drawPlayingProgress(const PlayerSnapshot& p) {
   auto& d = M5Cardputer.Display;
 
-  d.fillRect(0, 40, cfg::kScreenW, 12, theme_.bg);
+  d.fillRect(0, 64, cfg::kScreenW, d.fontHeight(), theme_.bg);
   d.setTextColor(theme_.fg, theme_.bg);
   char timeBuf[24];
   if (p.durationMs == 0) {
@@ -469,12 +472,12 @@ void Ui::drawPlayingProgress(const PlayerSnapshot& p) {
              static_cast<unsigned long>(durSec / 60),
              static_cast<unsigned long>(durSec % 60));
   }
-  d.drawString(timeBuf, 4, 40);
+  d.drawString(timeBuf, 4, 64);
 
-  const int barY = 58;
+  const int barY = 84;
   const int barW = 232;
   const int barX = (cfg::kScreenW - barW) / 2;
-  const int barH = 6;
+  const int barH = 8;
   d.fillRect(barX, barY, barW, barH, theme_.bg);
   d.drawRect(barX, barY, barW, barH, theme_.dim);
   if (p.durationMs > 0) {
@@ -487,83 +490,111 @@ void Ui::drawPlayingProgress(const PlayerSnapshot& p) {
   }
 }
 
-void Ui::drawPlaying(const PlayerSnapshot& p, bool full) {
+void Ui::drawPlaying(const PlayerSnapshot& p, bool full, uint32_t nowMs) {
   auto& d = M5Cardputer.Display;
-
   if (full) {
     d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
+    drawHeader("Playing");
   }
-
   d.setTextColor(theme_.fg, theme_.bg);
-
   if (full || p.state != lastPlayer_.state) {
-    d.fillRect(0, 4, 80, 12, theme_.bg);
+    d.fillRect(88, 0, 78, cfg::kHeaderH, theme_.bg);
     const char* status = "IDLE";
     switch (p.state) {
       case PlayState::Playing: status = "PLAY"; break;
-      case PlayState::Paused:  status = "PAUSE"; break;
-      case PlayState::Done:    status = "DONE"; break;
-      case PlayState::Error:   status = "ERROR"; break;
+      case PlayState::Paused: status = "PAUSE"; break;
+      case PlayState::Done: status = "DONE"; break;
+      case PlayState::Error: status = "ERROR"; break;
       default: break;
     }
-    d.drawString(status, 4, 4);
+    d.drawString(status, 96, 1);
   }
-
-  if (full || std::strcmp(p.fileName, lastPlayer_.fileName) != 0) {
-    d.fillRect(0, 20, cfg::kScreenW, 16, theme_.bg);
-    char nameBuf[cfg::kMaxNameLen];
-    snprintf(nameBuf, sizeof(nameBuf), "%s", p.fileName);
-    drawFileText(nameBuf, 4, 20);
+  const bool pathChanged = full || std::strcmp(p.path, lastPlayer_.path) != 0;
+  if (pathChanged || textTick_) {
+    if (pathChanged) d.fillRect(0, 22, cfg::kScreenW, 36, theme_.bg);
+    char name[cfg::kMaxNameLen];
+    char directory[cfg::kMaxPathLen];
+    path::fileName(name, sizeof(name), p.path);
+    path::parent(directory, sizeof(directory), p.path);
+    drawSelectedText(name, 4, 22, cfg::kScreenW - 2, theme_.fg, theme_.bg, pathChanged, nowMs);
+    drawSelectedText(directory, 4, 42, cfg::kScreenW - 2, theme_.fg, theme_.bg, pathChanged, nowMs);
   }
-
-  drawPlayingProgress(p);
-
+  if (full || playerChanged(p)) drawPlayingProgress(p);
   if (full || p.volumePercent != lastPlayer_.volumePercent) {
-    d.fillRect(0, 74, 110, 12, theme_.bg);
-    char volBuf[16];
-    snprintf(volBuf, sizeof(volBuf), "Vol %d%%", p.volumePercent);
-    d.drawString(volBuf, 4, 74);
+    d.fillRect(0, 96, 110, d.fontHeight(), theme_.bg);
+    d.setTextColor(theme_.fg, theme_.bg);
+    char volume[16];
+    std::snprintf(volume, sizeof(volume), "Vol %d%%", p.volumePercent);
+    d.drawString(volume, 4, 96);
   }
+  drawHint("Spc Pause  ,/ Vol  V Views");
+}
 
-  drawHint(";. trk  P brws  R rec  [] seek");
-
+void Ui::drawViews(Screen selected, bool hasTrack) {
+  auto& d = M5Cardputer.Display;
+  d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
+  size_t index = 0;
+  while (ViewNavigation::view(index) != selected) ++index;
+  char header[24];
+  std::snprintf(header, sizeof(header), "Views %u/%u", static_cast<unsigned>(index + 1),
+                static_cast<unsigned>(ViewNavigation::kCount));
+  drawHeader(header);
+  const char* label = ViewNavigation::label(selected);
+  d.setTextColor(theme_.fg, theme_.bg);
+  d.setFont(&fonts::efontJA_24);
+  d.drawString(label, (cfg::kScreenW - d.textWidth(label)) / 2, 34);
+  d.setFont(&fonts::efontJA_16);
+  char neighbor[24];
+  std::snprintf(neighbor, sizeof(neighbor), "< %s",
+                ViewNavigation::label(ViewNavigation::view(index + ViewNavigation::kCount - 1)));
+  d.drawString(neighbor, 4, 68);
+  std::snprintf(neighbor, sizeof(neighbor), "%s >",
+                ViewNavigation::label(ViewNavigation::view(index + 1)));
+  d.drawString(neighbor, cfg::kScreenW - 4 - d.textWidth(neighbor), 68);
+  if (selected == Screen::Playing && !hasTrack) {
+    d.setTextColor(theme_.fg, theme_.bg);
+    d.drawString("Open a file in Browse", 4, 94);
+  }
+  drawHint(",/ View  Ent Open  Bs Back");
 }
 
 void Ui::drawSettings(const Settings& s) {
   auto& d = M5Cardputer.Display;
   d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
 
-  d.setTextColor(theme_.fg, theme_.bg);
-  d.drawString("SETTINGS", 4, 2);
+  char header[24];
+  std::snprintf(header, sizeof(header), "Settings %u/%u", static_cast<unsigned>(s.cursor() + 1),
+                static_cast<unsigned>(Settings::kCount));
+  drawHeader(header);
 
-  const int rowH = cfg::kListRowH;
-  const int startY = 18;
-  for (size_t i = 0; i < Settings::kCount; ++i) {
-    const int y = startY + static_cast<int>(i) * rowH;
+  const size_t first = s.cursor() < static_cast<size_t>(cfg::kMaxVisibleRows)
+                           ? 0 : s.cursor() - cfg::kMaxVisibleRows + 1;
+  for (size_t i = first; i < Settings::kCount && i < first + cfg::kMaxVisibleRows; ++i) {
+    const int y = cfg::kHeaderH + static_cast<int>(i - first) * cfg::kListRowH;
     const bool sel = (i == s.cursor());
     const uint16_t bg = sel ? theme_.selectBg : theme_.bg;
     const uint16_t fg = sel ? theme_.selectFg : theme_.fg;
-    d.fillRect(0, y, cfg::kScreenW, rowH, bg);
+    d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, bg);
     d.setTextColor(fg, bg);
 
     char val[16];
     s.formatValue(i, val, sizeof(val));
     char line[40];
     snprintf(line, sizeof(line), "%s", s.label(i));
-    d.drawString(line, 4, y + 3);
+    d.drawString(line, 4, y + 1);
 
-    const int vw = static_cast<int>(strlen(val)) * 6;
-    d.drawString(val, cfg::kScreenW - 4 - vw, y + 3);
+    const int vw = d.textWidth(val);
+    d.drawString(val, cfg::kScreenW - 4 - vw, y + 1);
   }
 
-  drawHint(";. move  ,/ adj  Bs save  I sys");
+  drawHint(";. Move  ,/ Set  Bs Back");
 }
 
 void Ui::drawBattery() {
   auto& d = M5Cardputer.Display;
   const int x = cfg::kScreenW - cfg::kBatteryWidgetW;
-  d.fillRect(x, 0, cfg::kBatteryWidgetW, 12, theme_.bg);
-  d.setTextColor(theme_.dim, theme_.bg);
+  d.fillRect(x, 0, cfg::kBatteryWidgetW, cfg::kHeaderH, theme_.bg);
+  d.setTextColor(theme_.fg, theme_.bg);
   const int level = battery_.level();
   char text[8];
   if (level < 0) {
@@ -571,13 +602,13 @@ void Ui::drawBattery() {
   } else {
     snprintf(text, sizeof(text), "~%d%%", level);
   }
-  d.drawString(text, x + 2, 2);
+  d.drawString(text, x + 2, 1);
   const int iconX = cfg::kScreenW - 22;
-  d.drawRect(iconX, 2, 18, 8, theme_.dim);
-  d.fillRect(iconX + 18, 4, 2, 4, theme_.dim);
+  d.drawRect(iconX, 3, 18, 12, theme_.fg);
+  d.fillRect(iconX + 18, 6, 2, 6, theme_.fg);
   if (level > 0) {
     const int fill = (level * 14 + 99) / 100;
-    d.fillRect(iconX + 2, 4, fill, 4, theme_.dim);
+    d.fillRect(iconX + 2, 5, fill, 8, theme_.fg);
   }
 }
 
@@ -587,35 +618,31 @@ void Ui::drawSystem(const BrowseSnapshot& b, uint32_t nowMs, bool full) {
   d.setTextColor(theme_.fg, theme_.bg);
   if (full) {
     d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
-    d.drawString("SYSTEM", 4, 2);
-    d.drawString("Device  Cardputer-ADV", 4, 18);
-    snprintf(line, sizeof(line), "%s  %luMHz  %u cores", ESP.getChipModel(),
+    drawHeader("System");
+    d.drawString("Cardputer-ADV", 4, 20);
+    snprintf(line, sizeof(line), "%s %luMHz %uc", ESP.getChipModel(),
              static_cast<unsigned long>(ESP.getCpuFreqMHz()),
              static_cast<unsigned>(ESP.getChipCores()));
-    d.drawString(line, 4, 32);
-    snprintf(line, sizeof(line), "Flash   %lu MiB",
-             static_cast<unsigned long>(ESP.getFlashChipSize() / (1024 * 1024)));
-    d.drawString(line, 4, 46);
+    d.drawString(line, 4, 39);
   }
-  d.fillRect(0, 60, cfg::kScreenW, 4 * cfg::kListRowH, theme_.bg);
-  snprintf(line, sizeof(line), "Heap    %lu KiB free",
+  d.fillRect(0, 58, cfg::kScreenW, 55, theme_.bg);
+  snprintf(line, sizeof(line), "Flash %luM  Heap %luK",
+           static_cast<unsigned long>(ESP.getFlashChipSize() / (1024 * 1024)),
            static_cast<unsigned long>(ESP.getFreeHeap() / 1024));
-  d.drawString(line, 4, 60);
+  d.drawString(line, 4, 58);
   const uint64_t seconds = static_cast<uint64_t>(esp_timer_get_time()) / 1000000;
-  snprintf(line, sizeof(line), "Uptime  %luh %02lum %02lus",
+  snprintf(line, sizeof(line), "Uptime %luh %02lum %02lus",
            static_cast<unsigned long>(seconds / 3600),
            static_cast<unsigned long>((seconds / 60) % 60),
            static_cast<unsigned long>(seconds % 60));
-  d.drawString(line, 4, 74);
-  d.drawString(b.sdOk ? "SD      Mounted" : "SD      Not mounted", 4, 88);
+  d.drawString(line, 4, 77);
   const int mv = battery_.millivolts();
-  if (mv > 0) {
-    snprintf(line, sizeof(line), "Battery %d.%03d V", mv / 1000, mv % 1000);
-  } else {
-    snprintf(line, sizeof(line), "Battery -- V");
-  }
-  d.drawString(line, 4, 102);
-  drawHint("I / Bs back");
+  char voltage[16];
+  if (mv > 0) snprintf(voltage, sizeof(voltage), "%d.%03dV", mv / 1000, mv % 1000);
+  else std::strcpy(voltage, "--V");
+  snprintf(line, sizeof(line), "SD %s  Bat %s", b.sdOk ? "OK" : "missing", voltage);
+  d.drawString(line, 4, 96);
+  drawHint("I/Bs Back  V Views");
   lastSystemMs_ = nowMs;
 }
 
@@ -627,8 +654,8 @@ void Ui::drawHint(const char* text) {
   auto& d = M5Cardputer.Display;
   int y = cfg::kScreenH - cfg::kHintBarH;
   d.fillRect(0, y, cfg::kScreenW, cfg::kHintBarH, theme_.bg);
-  d.setTextColor(theme_.dim, theme_.bg);
-  d.drawString(text, 2, y + 2);
+  d.setTextColor(theme_.fg, theme_.bg);
+  d.drawString(text, 2, y + 1);
   if (text) {
     std::strncpy(lastHint_, text, sizeof(lastHint_) - 1);
     lastHint_[sizeof(lastHint_) - 1] = '\0';
@@ -640,11 +667,12 @@ void Ui::drawToastIfAny(uint32_t nowMs) {
     return;
   }
   auto& d = M5Cardputer.Display;
-  int tw = static_cast<int>(strlen(toast_.text)) * 6 + 8;
+  int tw = d.textWidth(toast_.text) + 8;
   if (tw > cfg::kScreenW - 4) tw = cfg::kScreenW - 4;
   int tx = (cfg::kScreenW - tw) / 2;
-  int ty = cfg::kScreenH / 2 - 8;
-  d.fillRect(tx, ty, tw, 16, theme_.fg);
+  const int height = d.fontHeight() + 8;
+  const int ty = (cfg::kScreenH - height) / 2;
+  d.fillRect(tx, ty, tw, height, theme_.fg);
   d.setTextColor(theme_.bg, theme_.fg);
   d.drawString(toast_.text, tx + 4, ty + 4);
 }

@@ -17,8 +17,8 @@ class BrowserHistory {
   bool push(const char* path, size_t cursor, size_t scroll) {
     if (!path || path[0] != '/') return false;
     if (size_ >= kCapacity) {
-      clear();
-      return false;
+      for (size_t i = 1; i < size_; ++i) frames_[i - 1] = frames_[i];
+      --size_;
     }
     BrowserHistoryFrame& frame = frames_[size_++];
     std::strncpy(frame.path, path, sizeof(frame.path) - 1);

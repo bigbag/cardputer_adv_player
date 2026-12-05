@@ -19,23 +19,28 @@ class RecentList {
     return i < size_ ? &entries_[i] : nullptr;
   }
 
+  static bool sameDirectory(const char* lhs, const char* rhs) {
+    const char* left = std::strrchr(lhs, '/');
+    const char* right = std::strrchr(rhs, '/');
+    return left && right && left - lhs == right - rhs &&
+           std::strncmp(lhs, rhs, static_cast<size_t>(left - lhs)) == 0;
+  }
+
   bool touch(const char* absPath, uint32_t positionMs) {
     if (!absPath || absPath[0] != '/' || std::strlen(absPath) >= cfg::kMaxPathLen) {
       return false;
     }
-
+    if (size_ > 0 && std::strcmp(entries_[0].path, absPath) == 0) {
+      entries_[0].positionMs = positionMs;
+      return true;
+    }
 
     size_t existing = kCapacity;
     for (size_t i = 0; i < size_; ++i) {
-      if (std::strcmp(entries_[i].path, absPath) == 0) {
+      if (sameDirectory(entries_[i].path, absPath)) {
         existing = i;
         break;
       }
-    }
-
-    if (existing == 0) {
-      entries_[0].positionMs = positionMs;
-      return true;
     }
 
     RecentEntry item{};
@@ -43,20 +48,15 @@ class RecentList {
     item.path[sizeof(item.path) - 1] = '\0';
     item.positionMs = positionMs;
 
-    if (existing < size_) {
-      for (size_t i = existing; i + 1 < size_; ++i) {
-        entries_[i] = entries_[i + 1];
-      }
-      --size_;
-    } else if (size_ == kCapacity) {
-      --size_;
+    if (existing == kCapacity) {
+      existing = size_;
+      if (size_ < kCapacity) ++size_;
+      else --existing;
     }
-
-    for (size_t i = size_; i > 0; --i) {
+    for (size_t i = existing; i > 0; --i) {
       entries_[i] = entries_[i - 1];
     }
     entries_[0] = item;
-    ++size_;
     return true;
   }
 
@@ -109,7 +109,7 @@ class RecentList {
       if (entries_[r].path[0] != '/') continue;
       bool dup = false;
       for (size_t k = 0; k < w; ++k) {
-        if (std::strcmp(entries_[k].path, entries_[r].path) == 0) {
+        if (sameDirectory(entries_[k].path, entries_[r].path)) {
           dup = true;
           break;
         }

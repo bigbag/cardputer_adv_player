@@ -19,6 +19,7 @@ enum class Action : uint8_t {
   Settings,  // Open Settings with Tab or S.
   System,
   Recent,
+  Views,
 
   ToggleLock,
 };

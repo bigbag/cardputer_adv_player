@@ -2,11 +2,14 @@
 #include "types.hpp"
 #include "browser_history.hpp"
 
+enum class FileStatus { Present, Missing, Unavailable };
+
 class SdBrowser {
  public:
   bool begin();
   bool remount();
   bool sdOk() const;
+  FileStatus fileStatus(const char* absPath);
   bool listCurrent();
   bool enter(const char* name);
   bool up();
@@ -33,7 +36,7 @@ class SdBrowser {
   // Restore the folder and selected entry. Use root if the folder or item does not exist.
   bool restoreLocation(const BrowserLocation& location);
   // Restore the list after a temporary lookup. Preserve the session history.
-  bool restoreLocationPreservingHistory(const BrowserLocation& location);
+  bool restoreLocationPreservingHistory(const BrowserLocation& location, size_t scroll);
   BrowseSnapshot snapshot() const;
 
  private:

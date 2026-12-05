@@ -415,6 +415,15 @@ void Player::seekRelative(int) {}
 
 #endif
 
+void Player::clearTrack() {
+  stop();
+  currentPath_[0] = '\0';
+  currentName_[0] = '\0';
+  resetTrackPublication();
+  pendingError_.store(PlayerError::None);
+  state_.store(PlayState::Idle);
+}
+
 void Player::setVolumePercent(int p) {
   // The audio task applies the requested volume.
   // Settings read the new value immediately through volumePercent().
@@ -446,12 +455,13 @@ uint32_t Player::positionMs() const {
 bool Player::adjacentTrack(bool next, char* outPath, size_t outCap) {
   if (!browser_ || currentPath_[0] != '/' || !outPath || outCap == 0) return false;
   const BrowserLocation visibleLocation = browser_->location();
+  const size_t visibleScroll = browser_->scroll();
   bool found = false;
   if (browser_->revealPath(currentPath_)) {
     found = next ? browser_->nextAudioAfter(currentName_, outPath, outCap)
                  : browser_->prevAudioBefore(currentName_, outPath, outCap);
   }
-  browser_->restoreLocationPreservingHistory(visibleLocation);
+  browser_->restoreLocationPreservingHistory(visibleLocation, visibleScroll);
   return found;
 }
 
@@ -485,8 +495,8 @@ bool Player::prevTrack() {
 PlayerSnapshot Player::snapshot() const {
   PlayerSnapshot s{};
   s.state = state_.load();
-  std::strncpy(s.fileName, currentName_, cfg::kMaxNameLen - 1);
-  s.fileName[cfg::kMaxNameLen - 1] = '\0';
+  std::strncpy(s.path, currentPath_, cfg::kMaxPathLen - 1);
+  s.path[cfg::kMaxPathLen - 1] = '\0';
   s.volumePercent = desiredVolume_.load();
   s.positionMs = publishedPositionMs_.load();
   s.durationMs = publishedDurationMs_.load();

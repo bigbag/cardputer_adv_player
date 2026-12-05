@@ -21,6 +21,7 @@ class Player {
   void end();
   bool open(const char* absPath, uint32_t startPositionMs = 0, bool startPaused = false);  // startPositionMs resumes before the first output; startPaused holds the track paused until togglePause
   void stop();
+  void clearTrack();
   void togglePause();
   void setVolumePercent(int p);
   void adjustVolume(int deltaPercent);

@@ -15,16 +15,21 @@ class Ui {
               const Settings& settings,
               bool locked,
               uint32_t nowMs,
-              bool force = false);
+              bool force = false,
+              Screen selectedView = Screen::Browse);
 
   void setDisplayOn(bool on);
   bool displayOn() const { return displayOn_; }
   void setBrightness(uint8_t b);
 
  private:
-  void drawBrowse(const BrowseSnapshot& b, bool full);
-  void drawPlaying(const PlayerSnapshot& p, bool full);
-  void drawRecent(const BrowseSnapshot& b, const Settings& s, bool full);
+  void drawBrowse(const BrowseSnapshot& b, bool full, uint32_t nowMs);
+  void drawPlaying(const PlayerSnapshot& p, bool full, uint32_t nowMs);
+  void drawRecent(const BrowseSnapshot& b, const Settings& s, bool full, uint32_t nowMs);
+  void drawViews(Screen selected, bool hasTrack);
+  void drawHeader(const char* text, bool path = false);
+  void drawSelectedText(char* text, int x, int y, int right, uint16_t fg, uint16_t bg,
+                        bool redraw, uint32_t nowMs);
 
   void drawPlayingProgress(const PlayerSnapshot& p);
   void drawSettings(const Settings& s);
@@ -54,6 +59,12 @@ class Ui {
   bool locked_ = false;
   BatteryReading battery_;
   uint32_t lastSystemMs_ = 0;
+  bool wakeRedraw_ = true;
+  bool scrolling_ = false;
+  bool textTick_ = false;
+  uint32_t textStartedMs_ = 0;
+  uint32_t lastScrollDrawMs_ = 0;
+  Screen lastSelectedView_ = Screen::Browse;
 
   char lastPath_[cfg::kMaxPathLen]{};
   DirEntry lastEntries_[cfg::kMaxDirEntries]{};

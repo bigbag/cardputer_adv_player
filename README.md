@@ -23,6 +23,7 @@ make build          # Compile the firmware.
 make flash          # Build the firmware and upload it.
 make monitor        # Open the serial monitor at 115200 baud.
 make test           # Run the host unit tests.
+make test ENV_NATIVE=native-ui  # Run UI and view-navigation tests on the host.
 make help           # Show command help.
 ```
 
@@ -88,15 +89,19 @@ The browser starts at the SD card root. It supports nested folders.
 The browser skips names that start with `.`.
 
 File and folder names use UTF-8. The browser and player use the bundled
-`efontJA_10` font for these names. The font includes Russian letters
+`efontJA_16` font for these names and for controls. The font includes Russian letters
 (`Ё` and `ё`), Japanese characters, and other Unicode characters. The font
 does not cover all Unicode characters. Characters outside the font appear as
-a missing-glyph box. Long labels end with `...` at a complete UTF-8 character
-boundary.
+a missing-glyph box. Long selected labels scroll after a short delay.
+Other long labels use `...` at a complete UTF-8 character boundary.
+Directory labels keep the end of the path.
+The 16-pixel base size follows the [factory Cardputer-ADV UI](https://github.com/m5stack/M5Cardputer-UserDemo/blob/CardputerADV/main/apps/utils/theme.h).
+The view carousel uses a 24-pixel title. Required text uses the full foreground color.
+Browse shows five rows. Settings scrolls to keep its selected row visible.
 
 Names and absolute paths must fit in 255 UTF-8 bytes. This limit is not 255
 characters. The browser skips names above this limit and shows
-`* truncated`. The browser rejects folder paths above the limit. The player
+`*` beside the entry count. The browser rejects folder paths above the limit. The player
 rejects track paths above the limit. The browser stores at most 256 entries
 per folder.
 
@@ -109,6 +114,15 @@ The device stores settings in this hidden directory on the SD card:
 ## Controls
 
 This key map matches the firmware file `src/input.cpp`:
+
+### View carousel (all screens)
+
+- **V** — Open the view carousel. Playback continues.
+- **`,` / `/`** — Select Browse, Recent, Playing, Settings, or System.
+- **Enter / Space** — Open the selected view.
+- **Backspace / V** — Cancel and return to the current view.
+- Playing requires a loaded track. The existing **P / R / S / I** shortcuts remain.
+- Keyboard lock also blocks the carousel.
 
 ### Keyboard lock (all screens)
 
@@ -174,13 +188,22 @@ This key map matches the firmware file `src/input.cpp`:
 - **`S` or `Tab`** — Settings
 - **`I`** — System information
 
-The list holds up to five files. Each file keeps its own path.
-The newest file is at the top.
-Each row shows the file name and the saved playback time.
+The list holds up to five folders. Each entry keeps the last played file in one folder.
+The most recently played folder is at the top.
+Playing another file in that folder replaces its entry and saved position.
+Files in `/` share one entry. Nested folders have separate entries.
+Each entry uses two lines. The first shows the file name and resume position.
+The second shows its directory. Three entries fit above the hint bar.
+Move up or down to reach all five saved entries. The header shows the position.
+Long selected names and paths scroll after a short delay.
+Other rows stay still. Auto-next keeps the selected folder unless it leaves the list.
 A successful selection opens the folder of that file and highlights the file.
 Back from Now Playing opens Browse on that file.
 The next Back restores the previous folder, cursor, and scroll.
-A missing file shows **Missing** and leaves the list. The browser does not move.
+A confirmed missing file shows **Missing** and leaves the list.
+An unavailable SD card keeps the entry and its saved position.
+Open Browse through the view carousel to retry the SD mount.
+The browser does not move when a Recent file is missing.
 
 ### Settings (`S` / Tab)
 
@@ -216,13 +239,14 @@ you press **Space**. If the file no longer exists, the device opens the Browser.
 ### Playback bookmark
 
 The device keeps the active file path and its playback time as `last_path`
-and `last_position_ms`. It also keeps a Recent list of up to five files.
-Each entry holds one file path and its saved time.
+and `last_position_ms`. It also keeps a Recent list of up to five folders.
+Each entry holds the last played file path and its saved time for that folder.
 It saves the position every 10 seconds during playback, on pause, and before idle shutdown.
 The save interval stays active on every screen and while the display is off.
 A paused seek also saves the new position. A completed track resets the position to zero.
-Starting a file that is already in Recent moves that entry to the top and updates its time.
-A new file adds an entry at the top. The oldest entry drops out at five entries.
+Playing a file moves its folder's entry to the top and updates the file and time.
+A new folder adds an entry at the top. The oldest entry drops out at five entries.
+On load, old entries from the same folder become one entry. The newest entry stays.
 
 The device resumes the saved file automatically on startup, paused at its
 saved position. Select another file in Browse to start from zero.
@@ -255,6 +279,8 @@ the root folder `/`.
 In the current session, **Back** restores the selected entry and the list
 viewport of the parent folder. The browser saves this state before it opens
 the child folder. A restart clears this history.
+The history holds the latest 16 folder or file-reveal transitions.
+A new transition beyond this limit replaces the oldest history entry.
 
 When you start another file from Browse, the player replaces the current
 track. If **Auto-next** is **ON**, the player starts the next audio file in
@@ -281,6 +307,12 @@ Auto-next is OFF or no next audio file exists.
   While locked, only **Fn + L** is accepted.
 - The Now Playing screen updates the time and the progress bar without a
   full-screen redraw. This reduces flicker.
+- Now Playing shows the file name and its directory.
+  Long names and paths scroll after a short delay.
+- Ordinary cursor moves redraw only the changed Browse or Recent rows.
+  A wake command draws the resulting view once.
+- Browse shows the selected entry number and total entry count.
+  A separate `/` marker identifies a folder, including a folder with a long name.
 - A separate battery widget appears at the top-right of each screen.
   It shows an icon and an estimated percentage, such as `~75%`.
   The device starts a batch of 16 voltage readings every five seconds while the
@@ -461,18 +493,34 @@ The full on-device matrix and controlled listening comparisons remain incomplete
     Boot and check that settings and the bookmark come from the backup.
     Check that the next successful save creates `config.cfg`.
 33. Play two files from one folder, then one file from another folder.
-    Open Recent. Check that both files from the first folder remain in the list.
+    Open Recent. Check that each folder has one entry with its last played file.
     Select the file from the other folder.
     Press **Back**. Check that Browse shows that file.
     Press **Back** again. Check that Browse returns to the previous folder, cursor, and scroll.
     Restart the device. Check that this Back history is gone.
     Check that Browse opens the folder of the selected file.
+34. Open V from each screen. Select every view. Cancel with V and Backspace.
+    Check nested returns through Recent, Settings, and System.
+    Check that Playing cannot open without a loaded track.
+35. Add equal file names in different directories to Recent.
+    Scroll through all five entries. Check the three visible rows, root files, long UTF-8 paths, and all themes.
+    Wait for the selected label to scroll. Check that other rows stay still.
+36. Select an older Recent entry while another track plays.
+    Let Auto-next run. Check that the selected folder stays selected.
+    Repeat with a scrolled Browse list. Check that the viewport stays fixed.
+37. Make the SD card unavailable before selecting a Recent entry.
+    Check that the entry and position remain. Restore the card and retry from Browse.
+    Check that the old player path does not replace the loaded bookmark.
+38. Open more than 16 nested folders. Check that Back restores the latest 16 views.
+    Check that a confirmed missing active file does not return to Recent after a save.
 
 **Hardware validation status:** host tests and the firmware build pass.
 The user reports that FLAC playback is unusable after full device testing.
 Heap and stack margins, SD timing, and decode and seek times remain unmeasured.
 The full on-device checklist remains incomplete.
 Bookmark power-cut recovery and audible continuity during periodic saves are not yet checked on hardware.
+The native UI checks use recorded draw calls and approximate font metrics.
+They do not verify LCD readability, device font rendering, or audio continuity.
 
 ## Project layout
 
@@ -488,7 +536,7 @@ platformio.ini    firmware and native environments
 
 ## Architecture (short)
 
-- **`App`** — Browse, Playing, Settings, and System screen control
+- **`App`** — Browse, Playing, Recent, Settings, System, and view-carousel control
 - **`SdBrowser`** — SD card mount and directory listing (`readdir`)
 - **`Player`** — FreeRTOS audio task, auto-next, next/previous
 - **`AudioOut`** — ES8311 + I2S + volume curve
