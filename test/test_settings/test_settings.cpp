@@ -533,6 +533,23 @@ void test_overlong_recent_path_key_is_not_loaded_truncated() {
 
 
 
+void test_theme_cycle_reaches_monokai_and_restores_saved_selection() {
+  seed(Settings::kConfigPath, "theme=Blood\n");
+  Settings settings;
+  settings.load();
+  settings.cycleTheme(1);
+  TEST_ASSERT_EQUAL_STRING("Monokai", settings.theme().name);
+  TEST_ASSERT_TRUE(settings.save());
+
+  Settings restarted;
+  restarted.load();
+  TEST_ASSERT_EQUAL_STRING("Monokai", restarted.theme().name);
+  restarted.cycleTheme(1);
+  TEST_ASSERT_EQUAL_STRING("Phosphor", restarted.theme().name);
+  restarted.cycleTheme(-1);
+  TEST_ASSERT_EQUAL_STRING("Monokai", restarted.theme().name);
+}
+
 void setUp() { SD.reset(); }
 void tearDown() {}
 
@@ -569,6 +586,7 @@ int main() {
   RUN_TEST(test_old_config_save_writes_recent_keys);
   RUN_TEST(test_set_last_path_rejects_overlong_without_truncating_recent);
   RUN_TEST(test_overlong_recent_path_key_is_not_loaded_truncated);
+  RUN_TEST(test_theme_cycle_reaches_monokai_and_restores_saved_selection);
 
 
 

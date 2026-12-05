@@ -296,7 +296,7 @@ bool Ui::render(Screen screen,
 void Ui::drawHeader(const char* text, bool path) {
   auto& d = M5Cardputer.Display;
   d.fillRect(0, 0, cfg::kScreenW, cfg::kHeaderH, theme_.bg);
-  d.setTextColor(theme_.fg, theme_.bg);
+  d.setTextColor(theme_.accent, theme_.bg);
   if (path) {
     char label[cfg::kMaxPathLen + 4];
     std::snprintf(label, sizeof(label), "%s", text);
@@ -367,11 +367,11 @@ void Ui::drawBrowse(const BrowseSnapshot& b, bool full, uint32_t nowMs) {
     }
     if (!changed && !(selected && textTick_)) continue;
     const uint16_t bg = selected ? theme_.selectBg : theme_.bg;
-    const uint16_t fg = selected ? theme_.selectFg : theme_.fg;
     if (changed) d.fillRect(0, y, cfg::kScreenW, cfg::kListRowH, bg);
     if (!visible) continue;
-    d.setTextColor(fg, bg);
     const bool directory = b.entries[i].kind == EntryKind::Dir;
+    const uint16_t fg = selected ? theme_.selectFg : (directory ? theme_.accent : theme_.fg);
+    d.setTextColor(fg, bg);
     const int right = cfg::kScreenW - (directory ? 14 : 2);
     char name[cfg::kMaxNameLen];
     std::strcpy(name, b.entries[i].name);
@@ -435,6 +435,7 @@ void Ui::drawRecent(const BrowseSnapshot& b, const Settings& s, bool full, uint3
     d.setTextColor(fg, bg);
     if (selected) drawSelectedText(name, 4, y, nameRight, fg, bg, changed || timeChanged, nowMs);
     else drawFileText(name, 4, y, nameRight);
+    d.setTextColor(selected ? theme_.selectFg : theme_.accent, bg);
     if (entry && (changed || timeChanged)) {
       if (!changed) d.fillRect(nameRight, y, cfg::kScreenW - 2 - nameRight, d.fontHeight(), bg);
       d.drawString(time, timeX, y);
@@ -455,7 +456,7 @@ void Ui::drawPlayingProgress(const PlayerSnapshot& p) {
   auto& d = M5Cardputer.Display;
 
   d.fillRect(0, 64, cfg::kScreenW, d.fontHeight(), theme_.bg);
-  d.setTextColor(theme_.fg, theme_.bg);
+  d.setTextColor(theme_.accent, theme_.bg);
   char timeBuf[24];
   if (p.durationMs == 0) {
     uint32_t posSec = p.positionMs / 1000;
@@ -485,7 +486,7 @@ void Ui::drawPlayingProgress(const PlayerSnapshot& p) {
     if (fill < 0) fill = 0;
     if (fill > barW - 2) fill = barW - 2;
     if (fill > 0) {
-      d.fillRect(barX + 1, barY + 1, fill, barH - 2, theme_.fg);
+      d.fillRect(barX + 1, barY + 1, fill, barH - 2, theme_.accent);
     }
   }
 }
@@ -496,7 +497,7 @@ void Ui::drawPlaying(const PlayerSnapshot& p, bool full, uint32_t nowMs) {
     d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
     drawHeader("Playing");
   }
-  d.setTextColor(theme_.fg, theme_.bg);
+  d.setTextColor(theme_.accent, theme_.bg);
   if (full || p.state != lastPlayer_.state) {
     d.fillRect(88, 0, 78, cfg::kHeaderH, theme_.bg);
     const char* status = "IDLE";
@@ -517,7 +518,7 @@ void Ui::drawPlaying(const PlayerSnapshot& p, bool full, uint32_t nowMs) {
     path::fileName(name, sizeof(name), p.path);
     path::parent(directory, sizeof(directory), p.path);
     drawSelectedText(name, 4, 22, cfg::kScreenW - 2, theme_.fg, theme_.bg, pathChanged, nowMs);
-    drawSelectedText(directory, 4, 42, cfg::kScreenW - 2, theme_.fg, theme_.bg, pathChanged, nowMs);
+    drawSelectedText(directory, 4, 42, cfg::kScreenW - 2, theme_.accent, theme_.bg, pathChanged, nowMs);
   }
   if (full || playerChanged(p)) drawPlayingProgress(p);
   if (full || p.volumePercent != lastPlayer_.volumePercent) {
@@ -540,10 +541,11 @@ void Ui::drawViews(Screen selected, bool hasTrack) {
                 static_cast<unsigned>(ViewNavigation::kCount));
   drawHeader(header);
   const char* label = ViewNavigation::label(selected);
-  d.setTextColor(theme_.fg, theme_.bg);
+  d.setTextColor(theme_.accent, theme_.bg);
   d.setFont(&fonts::efontJA_24);
   d.drawString(label, (cfg::kScreenW - d.textWidth(label)) / 2, 34);
   d.setFont(&fonts::efontJA_16);
+  d.setTextColor(theme_.fg, theme_.bg);
   char neighbor[24];
   std::snprintf(neighbor, sizeof(neighbor), "< %s",
                 ViewNavigation::label(ViewNavigation::view(index + ViewNavigation::kCount - 1)));
@@ -584,6 +586,7 @@ void Ui::drawSettings(const Settings& s) {
     d.drawString(line, 4, y + 1);
 
     const int vw = d.textWidth(val);
+    d.setTextColor(sel ? theme_.selectFg : theme_.accent, bg);
     d.drawString(val, cfg::kScreenW - 4 - vw, y + 1);
   }
 
@@ -619,6 +622,7 @@ void Ui::drawSystem(const BrowseSnapshot& b, uint32_t nowMs, bool full) {
   if (full) {
     d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
     drawHeader("System");
+    d.setTextColor(theme_.fg, theme_.bg);
     d.drawString("Cardputer-ADV", 4, 20);
     snprintf(line, sizeof(line), "%s %luMHz %uc", ESP.getChipModel(),
              static_cast<unsigned long>(ESP.getCpuFreqMHz()),

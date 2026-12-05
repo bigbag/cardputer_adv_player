@@ -571,21 +571,123 @@ void test_settings_scrolls_to_the_last_setting() {
 }
 
 void test_recent_directory_uses_full_foreground_contrast() {
-  App app;
-  app.settings_.load();
-  app.settings_.setLastPath("/Books/A/01.mp3");
-  app.settings_.setLastPath("/Books/B/01.mp3");
-  app.ui_.begin();
-  app.navigation_.show(Screen::Recent);
-  draw(app, 100, true);
-  bool found = false;
-  for (const auto& op : M5Cardputer.Display.commands) {
-    if (op.kind == NativeDraw::Text && op.text == "/Books/A") {
-      found = true;
-      TEST_ASSERT_EQUAL_HEX16(app.settings_.theme().fg, op.color);
+  for (size_t theme : {0u, 1u, 2u, 4u, 5u, 6u}) {
+    App app;
+    app.settings_.load();
+    app.settings_.setThemeIndex(theme);
+    app.settings_.setLastPath("/Books/A/01.mp3");
+    app.settings_.setLastPath("/Books/B/01.mp3");
+    app.ui_.begin();
+    app.navigation_.show(Screen::Recent);
+    M5Cardputer.Display.commands.clear();
+    draw(app, 100, true);
+    bool found = false;
+    for (const auto& op : M5Cardputer.Display.commands) {
+      if (op.kind == NativeDraw::Text && op.text == "/Books/A") {
+        found = true;
+        TEST_ASSERT_EQUAL_HEX16(app.settings_.theme().fg, op.color);
+      }
     }
+    TEST_ASSERT_TRUE(found);
   }
-  TEST_ASSERT_TRUE(found);
+}
+
+void test_color_theme_roles_load_from_saved_names_and_indices() {
+  const struct { const char* config; const char* name; } cases[] = {
+      {"theme=VGA\n", "VGA"},
+      {"theme=3\n", "VGA"},
+      {"theme=Monokai\n", "Monokai"},
+      {"theme=7\n", "Monokai"},
+  };
+  for (const auto& item : cases) {
+    SD.reset();
+    seed(Settings::kConfigPath, item.config);
+    SD.dirs.insert("/Books");
+    seed("/a.mp3");
+    seed("/b.mp3");
+    App app;
+    app.settings_.load();
+    app.settings_.setVolumePercent(65);
+    app.settings_.setLastPath("/Books/A/01.mp3");
+    app.settings_.setLastPath("/Books/B/02.mp3");
+    app.browser_.begin();
+    app.browser_.listCurrent();
+    app.browser_.setCursor(2);
+    active(app, "/Books/A/01.mp3", 65000);
+    app.player_.publishedDurationMs_.store(120000);
+    app.ui_.begin();
+    const Theme& theme = app.settings_.theme();
+    const auto textColor = [](const char* value) {
+      const auto& commands = M5Cardputer.Display.commands;
+      const auto it = std::find_if(commands.begin(), commands.end(), [&](const NativeDraw& op) {
+        return op.kind == NativeDraw::Text && op.text == value;
+      });
+      TEST_ASSERT_TRUE_MESSAGE(it != commands.end(), value);
+      return it->color;
+    };
+    for (Screen screen : {Screen::Browse, Screen::Recent, Screen::Playing,
+                           Screen::Settings, Screen::System, Screen::Views}) {
+      if (screen == Screen::Views) app.handle(Action::Views);
+      else app.navigation_.show(screen);
+      M5Cardputer.Display.commands.clear();
+      draw(app, 100, true);
+      switch (screen) {
+        case Screen::Browse:
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("SD:/"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("Books"));
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("a.mp3"));
+          TEST_ASSERT_NOT_EQUAL(textColor("a.mp3"), textColor("Books"));
+          TEST_ASSERT_EQUAL_HEX16(theme.selectFg, textColor("b.mp3"));
+          break;
+        case Screen::Recent:
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("01.mp3"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("/Books/A"));
+          TEST_ASSERT_EQUAL_HEX16(theme.selectFg, textColor("/Books/B"));
+          break;
+        case Screen::Playing:
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("01.mp3"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("/Books/A"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("PLAY"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("01:05 / 02:00"));
+          TEST_ASSERT_TRUE(std::any_of(M5Cardputer.Display.commands.begin(),
+                                      M5Cardputer.Display.commands.end(), [&](const NativeDraw& op) {
+            return op.kind == NativeDraw::Fill && op.color == theme.accent;
+          }));
+          break;
+        case Screen::Settings:
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("Volume"));
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("65%"));
+          TEST_ASSERT_EQUAL_HEX16(theme.selectFg, textColor(item.name));
+          break;
+        case Screen::System:
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("System"));
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("Cardputer-ADV"));
+          break;
+        case Screen::Views:
+          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("System"));
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("< Settings"));
+          break;
+      }
+      char image[32];
+      std::snprintf(image, sizeof(image), "%s-%s", item.name, ViewNavigation::label(screen));
+      saveImage(image);
+    }
+    app.navigation_.show(Screen::Browse);
+    app.browser_.setCursor(0);
+    M5Cardputer.Display.commands.clear();
+    draw(app, 200);
+    TEST_ASSERT_EQUAL_HEX16(theme.selectFg, textColor("Books"));
+    app.browser_.setCursor(2);
+    M5Cardputer.Display.commands.clear();
+    draw(app, 300);
+    TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("Books"));
+    app.navigation_.show(Screen::Recent);
+    draw(app, 400);
+    app.settings_.setThemeIndex(0);
+    M5Cardputer.Display.commands.clear();
+    draw(app, 500);
+    TEST_ASSERT_EQUAL_HEX16(app.settings_.theme().fg, textColor("/Books/A"));
+  }
 }
 
 void setUp() { SD.reset(); M5Cardputer.Keyboard = {}; M5Cardputer.Display.reset(); M5.Power = {}; nativeNow = 100; }
@@ -618,5 +720,6 @@ int main() {
   RUN_TEST(test_every_view_uses_readable_text_without_overflow);
   RUN_TEST(test_settings_scrolls_to_the_last_setting);
   RUN_TEST(test_recent_directory_uses_full_foreground_contrast);
+  RUN_TEST(test_color_theme_roles_load_from_saved_names_and_indices);
   return UNITY_END();
 }

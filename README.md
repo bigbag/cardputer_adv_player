@@ -209,7 +209,11 @@ The browser does not move when a Recent file is missing.
 
 Rows (change a value with `,` / `/`):
 
-- **Theme** — Phosphor / Amber / Cyan / VGA / Matrix / Hot / Blood
+- **Theme** — Phosphor / Amber / Cyan / VGA / Matrix / Hot / Blood / Monokai
+  VGA uses the classic 16-color palette. It uses a blue background, white text,
+  yellow accents, and a cyan selection bar.
+  Monokai uses a dark gray background, light text, green accents, and a cyan selection bar.
+  Its colors come from the [Monokai palette in VS Code](https://github.com/microsoft/vscode/blob/main/extensions/theme-monokai/themes/monokai-color-theme.json).
 - **Volume** — 0–100%. Use low values for the jack. Use high values for the speaker.
 - **Brightness** — lower / higher
 - **Scr timeout** — 5s / 10s / 30s / 60s / never
