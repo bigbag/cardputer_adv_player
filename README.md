@@ -7,6 +7,16 @@ files through the ES8311 codec.
 Audio goes to the speaker or to the 3.5 mm jack.
 The 240×135 display shows a terminal-style user interface.
 
+## UI screens
+
+| Browse | Now Playing | Recent |
+| --- | --- | --- |
+| ![Browse](docs/screens/browse.png) | ![Now Playing](docs/screens/playing.png) | ![Recent](docs/screens/recent.png) |
+
+These images use the firmware renderer and fonts with fixed sample data.
+See [all UI screens](docs/ui-screens.md) for Settings, System, the view carousel,
+and image generation instructions.
+
 ## Requirements
 
 - Cardputer-ADV hardware
@@ -24,6 +34,7 @@ make flash          # Build the firmware and upload it.
 make monitor        # Open the serial monitor at 115200 baud.
 make test           # Run the host unit tests.
 make test ENV_NATIVE=native-ui  # Run UI and view-navigation tests on the host.
+make screenshots    # Generate UI images for the documentation on the host.
 make help           # Show command help.
 ```
 

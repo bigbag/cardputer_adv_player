@@ -2,7 +2,7 @@
 # Select another launcher if the system uses Python 3.14 or later.
 # Example: make build PIO="python3.12 -m platformio"
 
-.PHONY: all build upload flash flash-nostub flash-bootloader clean monitor test test-native size help
+.PHONY: all build upload flash flash-nostub flash-bootloader clean monitor test test-native screenshots size help
 
 # Select a Python version that PlatformIO supports.
 PIO ?= $(shell \
@@ -52,6 +52,11 @@ test: test-native ## Run the host unit tests.
 
 test-native: ## Run the native Unity tests.
 	$(PIO) test -e $(ENV_NATIVE)
+
+screenshots: ## Render all UI views to docs/screens without a device.
+	cmake -S test/screens -B .pio/screens
+	cmake --build .pio/screens --parallel
+	.pio/screens/screens docs/screens
 
 size: ## Show firmware size.
 	$(PIO) run -e $(ENV_DEVICE) --target size
