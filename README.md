@@ -2,7 +2,7 @@
 
 Minimal MP3/WAV player for **M5Stack Cardputer-ADV** (ESP32-S3 / Stamp-S3A).
 
-The player reads files from a FAT32 SD card. It plays MP3 and 16-bit PCM WAV
+The player reads files from a FAT16, FAT32, or exFAT SD card. It plays MP3 and 16-bit PCM WAV
 files through the ES8311 codec.
 Audio goes to the speaker or to the 3.5 mm jack.
 The 240×135 display shows a terminal-style user interface.
@@ -24,7 +24,7 @@ and image generation instructions.
 - Python **3.10–3.13** for PlatformIO. PlatformIO does not support Python 3.14
   or later. The Makefile automatically uses `python3.12 -m platformio` when
   necessary.
-- FAT32 microSD card with `.mp3` or `.wav` files
+- FAT16, FAT32, or exFAT microSD card with `.mp3` or `.wav` files
 
 ## Quick start
 
@@ -69,22 +69,24 @@ Leave the side power switch **ON** while charging.
 
 ## SD card format
 
-Use **FAT32**. Very small cards can use FAT16. The Arduino `SD` library does
-**not** mount **exFAT**.
+The player supports **FAT16**, **FAT32**, and **exFAT** through
+[SdFat v2.3.1](https://github.com/greiman/SdFat/tree/2.3.1).
+You do not need to reformat an exFAT card. The firmware never formats cards.
+APFS and NTFS are not supported.
+
+Individual audio files must be smaller than **4 GiB**.
+The player rejects larger files before decoding. exFAT support does not add
+large-file MP3 support or RF64 WAV support.
 
 If the device shows **No SD card**, do this:
 
-1. Format the card as **FAT32** with an MBR partition table. Do not use
-   exFAT or APFS.
-2. Use a full format on a PC: Windows **FAT32**, macOS Disk Utility
-   **MS-DOS (FAT)**, or `mkfs.vfat`. Do not use a quick format. Quick formats
-   on some cameras are not reliable.
-3. If possible, use a card with a capacity of 32 GB or less that you know
-   works. Manufacturers usually ship cards of 64 GB and larger as exFAT.
-4. Put the card fully into the slot. Turn the power off and on after you
+1. Put the card fully into the slot. Turn the power off and on after you
    insert the card.
-5. On the Browse screen, press **Enter** to try the mount again.
-6. Run `make monitor`. Check for `[sd] mount ok/fail @ … Hz` messages.
+2. On the Browse screen, press **Enter** to try the mount again.
+3. Run `make monitor`. Check for `[sd] mount ok/fail @ … Hz` messages.
+4. Check that the card uses FAT16, FAT32, or exFAT and that a PC can read its files.
+5. Try a card that you know works. Back up all files before repairing or
+   reformatting a card on a PC.
 
 ## Suggested SD layout
 
@@ -278,9 +280,9 @@ plus the seek error. A failed SD write can lose more progress.
 The device reports save failures and retries them. A failed shutdown save keeps it awake.
 
 Config replacement keeps the previous complete file as `config.cfg.bak`.
-If the main config is missing at startup, the device loads this backup.
+If the main config is missing or empty at startup, the device loads this backup.
 It does not load an incomplete `config.cfg.tmp` file.
-This recovery does not prevent FAT or SD corruption during a power loss.
+This recovery does not prevent filesystem or SD corruption during a power loss.
 
 
 ### Browser location
@@ -528,12 +530,18 @@ The full on-device matrix and controlled listening comparisons remain incomplete
     Check that the old player path does not replace the loaded bookmark.
 38. Open more than 16 nested folders. Check that Back restores the latest 16 views.
     Check that a confirmed missing active file does not return to Recent after a save.
+39. Repeat playback, seek, browsing, settings saves, and restart checks on
+    both FAT32 and exFAT cards. Check UTF-8 names on both formats.
+    Select an audio file of 4 GiB or larger. Check that it fails without playback.
+    Use a spare card to test removal during playback and settings writes.
 
 **Hardware validation status:** host tests and the firmware build pass.
 The user reports that FLAC playback is unusable after full device testing.
 Heap and stack margins, SD timing, and decode and seek times remain unmeasured.
 The full on-device checklist remains incomplete.
 Bookmark power-cut recovery and audible continuity during periodic saves are not yet checked on hardware.
+The exFAT storage change still needs these checks on physical cards.
+Native storage tests use an in-memory SdFat adapter, not a physical filesystem.
 The native UI checks use recorded draw calls and approximate font metrics.
 They do not verify LCD readability, device font rendering, or audio continuity.
 
@@ -552,7 +560,8 @@ platformio.ini    firmware and native environments
 ## Architecture (short)
 
 - **`App`** — Browse, Playing, Recent, Settings, System, and view-carousel control
-- **`SdBrowser`** — SD card mount and directory listing (`readdir`)
+- **`SdBrowser`** — SD card mount and directory listing
+- **`storage`** — shared SdFat access, file ownership, and filesystem locking
 - **`Player`** — FreeRTOS audio task, auto-next, next/previous
 - **`AudioOut`** — ES8311 + I2S + volume curve
 - **`Mp3Decoder` / `WavDecoder`** — decode to stereo PCM

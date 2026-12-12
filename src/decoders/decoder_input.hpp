@@ -13,16 +13,14 @@ struct DecoderInput {
   virtual ~DecoderInput() = default;
 };
 
-#ifndef UNIT_TEST
-#include <FS.h>
+#include "../storage.hpp"
 
 struct SdInput : DecoderInput {
-  fs::File file;
+  storage::File file;
   size_t read(uint8_t* dst, size_t bytes) override { return file.read(dst, bytes); }
   bool seek(uint32_t pos) override { return file.seek(pos); }
-  uint32_t position() override { return file.position(); }
-  uint32_t size() override { return file.size(); }
+  uint32_t position() override { return static_cast<uint32_t>(file.position()); }
+  uint32_t size() override { return static_cast<uint32_t>(file.size()); }
   bool valid() override { return static_cast<bool>(file); }
   void close() override { file.close(); }
 };
-#endif

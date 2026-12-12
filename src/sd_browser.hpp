@@ -53,5 +53,4 @@ class SdBrowser {
   BrowserHistory history_;
   void sortEntries();
   void ensureScroll();
-  bool listCurrentArduino();  // Use this method if VFS opendir fails.
 };

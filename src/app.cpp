@@ -2,7 +2,7 @@
 #include "path_utils.hpp"
 #include "config.hpp"
 #include <M5Cardputer.h>
-#include <SD.h>
+#include "storage.hpp"
 #include <cstring>
 
 void App::begin() {
@@ -32,7 +32,7 @@ void App::begin() {
 
   applySettings();
   // Create the config file if the card does not contain one.
-  if (browser_.sdOk() && !SD.exists(Settings::kConfigPath)) {
+  if (browser_.sdOk() && !storage::exists(Settings::kConfigPath)) {
     saveSettings(true);
   }
 
@@ -133,7 +133,7 @@ void App::resumeLastTrack() {
   if (!browser_.sdOk()) return;
 
   const char* last = settings_.lastPath();
-  if (!last || last[0] != '/' || !SD.exists(last)) {
+  if (!last || last[0] != '/' || !storage::exists(last)) {
     if (last && last[0] == '/') {
       Serial.printf("[app] last track missing: %s\n", last);
     }
@@ -175,7 +175,7 @@ void App::updateIdlePower(uint32_t nowMs, PlayState state) {
   }
   player_.stop();
   audio_.end();
-  SD.end();
+  storage::end();
   Serial.println("[app] idle off (deep sleep)");
   Serial.flush();
   M5.Power.powerOff();

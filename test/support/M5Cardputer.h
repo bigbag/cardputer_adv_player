@@ -4,10 +4,7 @@
 #include <vector>
 #ifdef NATIVE_UI
 #include "native_display.hpp"
-#include "FS.h"
-inline uint32_t nativeNow = 0;
-inline uint32_t millis() { return nativeNow; }
-inline void delay(uint32_t ms) { nativeNow += ms; }
+#include "Arduino.h"
 struct NativePower {
   bool off = false;
   int getBatteryVoltage() const { return 3900; }

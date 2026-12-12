@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 #include <M5Cardputer.h>
-#include <SD.h>
+#include <SdFat.h>
 #include "audio_out.hpp"
 #include "sd_browser.hpp"
 #include "decoders/decoder.hpp"
@@ -27,7 +27,7 @@ bool AudioOut::begin() { return true; }
 void AudioOut::end() {}
 
 static void seed(const char* path, const char* text = "audio") {
-  SD.files[path] = std::vector<uint8_t>(text, text + std::strlen(text));
+  sdMock.files[path] = std::vector<uint8_t>(text, text + std::strlen(text));
 }
 
 static void active(App& app, const char* path, uint32_t position = 0) {
@@ -186,7 +186,7 @@ void test_evicted_recent_selection_stays_in_range() {
 
 void test_adjacent_lookup_preserves_browser_viewport() {
   App app;
-  SD.dirs.insert("/Music");
+  sdMock.dirs.insert("/Music");
   seed("/Music/a.mp3");
   seed("/Music/b.mp3");
   for (int i = 0; i < 20; ++i) {
@@ -214,12 +214,61 @@ void test_unavailable_sd_preserves_recent_bookmark() {
   app.settings_.setLastPath("/missing.mp3");
   app.settings_.setLastPositionMs(123456);
   app.browser_.begin();
-  SD.available = false;
+  sdMock.available = false;
   app.playRecent();
   TEST_ASSERT_EQUAL_UINT(1, app.settings_.recentCount());
   TEST_ASSERT_EQUAL_STRING("/missing.mp3", app.settings_.recentEntry(0)->path);
   TEST_ASSERT_EQUAL_UINT32(123456, app.settings_.recentEntry(0)->positionMs);
   TEST_ASSERT_FALSE(app.browser_.sdOk());
+}
+
+void test_unreadable_recent_directory_preserves_bookmark() {
+  App app;
+  app.settings_.load();
+  app.settings_.setLastPath("/Music/missing.mp3");
+  app.settings_.setLastPositionMs(123456);
+  sdMock.dirs.insert("/Music");
+  app.browser_.begin();
+  sdMock.failList.insert("/Music");
+  app.playRecent();
+  TEST_ASSERT_EQUAL_UINT(1, app.settings_.recentCount());
+  TEST_ASSERT_EQUAL_STRING("/Music/missing.mp3", app.settings_.recentEntry(0)->path);
+  TEST_ASSERT_EQUAL_UINT32(123456, app.settings_.recentEntry(0)->positionMs);
+}
+
+void test_directory_read_error_restores_previous_browser_location() {
+  App app;
+  sdMock.dirs.insert("/Music");
+  seed("/song.mp3");
+  app.browser_.begin();
+  TEST_ASSERT_TRUE(app.browser_.listCurrent());
+  sdMock.failList.insert("/Music");
+  TEST_ASSERT_FALSE(app.browser_.openPath("/Music"));
+  TEST_ASSERT_EQUAL_STRING("/", app.browser_.path());
+  TEST_ASSERT_EQUAL_UINT(2, app.browser_.count());
+}
+
+void test_root_directory_read_error_marks_card_unavailable() {
+  App app;
+  app.browser_.begin();
+  sdMock.failList.insert("/");
+  TEST_ASSERT_FALSE(app.browser_.listCurrent());
+  TEST_ASSERT_FALSE(app.browser_.sdOk());
+}
+
+void test_utf8_names_respect_byte_limit_without_partial_entries() {
+  App app;
+  std::string valid;
+  for (int i = 0; i < 125; ++i) valid += "é";
+  valid += ".mp3";
+  std::string tooLong = valid.substr(0, 250) + "é.mp3";
+  seed(("/" + valid).c_str());
+  seed(("/" + tooLong).c_str());
+  app.browser_.begin();
+  TEST_ASSERT_TRUE(app.browser_.listCurrent());
+  TEST_ASSERT_TRUE(app.browser_.truncated());
+  TEST_ASSERT_EQUAL_UINT(1, app.browser_.count());
+  TEST_ASSERT_EQUAL_STRING(valid.c_str(), app.browser_.entries()[0].name);
 }
 
 void test_missing_active_file_does_not_return_after_save() {
@@ -351,7 +400,7 @@ void test_wake_renders_only_post_command_screen() {
 
 void test_folder_marker_survives_long_label() {
   App app;
-  SD.dirs.insert("/A very long folder name that cannot fit on one display row");
+  sdMock.dirs.insert("/A very long folder name that cannot fit on one display row");
   app.browser_.begin(); app.browser_.listCurrent(); app.ui_.begin();
   draw(app, 100, true);
   TEST_ASSERT_TRUE(text("/"));
@@ -406,20 +455,41 @@ void test_scrolling_handles_clock_wrap_and_display_off() {
 
 void test_failed_shutdown_save_keeps_device_awake() {
   for (bool unavailable : {false, true}) {
-    SD.reset();
+    sdMock.reset();
     seed(Settings::kConfigPath, "idle_timeout_ms=300000\n");
     App app;
     app.settings_.load();
     app.browser_.begin();
     app.ui_.begin();
     app.idleTimeout_.reset(0);
-    SD.available = !unavailable;
-    SD.failOpenWrite = true;
+    sdMock.available = !unavailable;
+    sdMock.failOpenWrite = true;
     nativeNow = 300001;
     app.updateIdlePower(nativeNow, PlayState::Paused);
     TEST_ASSERT_FALSE(M5.Power.off);
     draw(app, nativeNow, true);
     TEST_ASSERT_TRUE(text("Save fail (SD?)"));
+  }
+}
+
+void test_sync_and_close_failures_prevent_shutdown() {
+  for (bool failSync : {true, false}) {
+    sdMock.reset();
+    M5.Power = {};
+    seed(Settings::kConfigPath, "idle_timeout_ms=300000\nlast_position_ms=1000\n");
+    App app;
+    app.settings_.load();
+    app.browser_.begin();
+    app.ui_.begin();
+    app.idleTimeout_.reset(0);
+    sdMock.failSync = failSync;
+    sdMock.failClose = !failSync;
+    nativeNow = 300001;
+    app.updateIdlePower(nativeNow, PlayState::Paused);
+    TEST_ASSERT_FALSE(M5.Power.off);
+    const auto& config = sdMock.files[Settings::kConfigPath];
+    TEST_ASSERT_EQUAL_STRING("idle_timeout_ms=300000\nlast_position_ms=1000\n",
+                             std::string(config.begin(), config.end()).c_str());
   }
 }
 
@@ -600,9 +670,9 @@ void test_color_theme_roles_load_from_saved_names_and_indices() {
       {"theme=7\n", "Monokai"},
   };
   for (const auto& item : cases) {
-    SD.reset();
+    sdMock.reset();
     seed(Settings::kConfigPath, item.config);
-    SD.dirs.insert("/Books");
+    sdMock.dirs.insert("/Books");
     seed("/a.mp3");
     seed("/b.mp3");
     App app;
@@ -690,7 +760,7 @@ void test_color_theme_roles_load_from_saved_names_and_indices() {
   }
 }
 
-void setUp() { SD.reset(); M5Cardputer.Keyboard = {}; M5Cardputer.Display.reset(); M5.Power = {}; nativeNow = 100; }
+void setUp() { sdMock.reset(); M5Cardputer.Keyboard = {}; M5Cardputer.Display.reset(); M5.Power = {}; nativeNow = 100; }
 void tearDown() {}
 
 int main() {
@@ -702,6 +772,10 @@ int main() {
   RUN_TEST(test_evicted_recent_selection_stays_in_range);
   RUN_TEST(test_adjacent_lookup_preserves_browser_viewport);
   RUN_TEST(test_unavailable_sd_preserves_recent_bookmark);
+  RUN_TEST(test_unreadable_recent_directory_preserves_bookmark);
+  RUN_TEST(test_directory_read_error_restores_previous_browser_location);
+  RUN_TEST(test_utf8_names_respect_byte_limit_without_partial_entries);
+  RUN_TEST(test_root_directory_read_error_marks_card_unavailable);
   RUN_TEST(test_missing_active_file_does_not_return_after_save);
   RUN_TEST(test_missing_other_file_preserves_active_file);
   RUN_TEST(test_sd_retry_does_not_overwrite_loaded_bookmark);
@@ -715,6 +789,7 @@ int main() {
   RUN_TEST(test_maximum_path_and_resume_time_remain_visible);
   RUN_TEST(test_scrolling_handles_clock_wrap_and_display_off);
   RUN_TEST(test_failed_shutdown_save_keeps_device_awake);
+  RUN_TEST(test_sync_and_close_failures_prevent_shutdown);
   RUN_TEST(test_theme_change_redraws_recent_paths_and_selection);
   RUN_TEST(test_replacement_toast_erases_previous_bounds);
   RUN_TEST(test_every_view_uses_readable_text_without_overflow);

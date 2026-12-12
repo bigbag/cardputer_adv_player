@@ -8,6 +8,7 @@
 #include "mp3_test_file.hpp"
 #include "minimp3.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1052,12 +1053,47 @@ void test_short_file_with_padding_still_opens_and_finishes() {
   TEST_ASSERT_TRUE(r.pcm == want);
 }
 
+void test_storage_input_decodes_fixture_without_changing_it() {
+  Mp3TestFile fixture = loadFixture("cbr128_stereo_44100.mp3");
+  std::vector<uint8_t> raw(fixture.data(), fixture.data() + fixture.byteSize());
+  uint32_t hz = 0;
+  int channels = 0;
+  const std::vector<int16_t> want = referencePcm(raw, &hz, &channels);
+  sdMock.reset();
+  sdMock.files["/track.mp3"] = raw;
+  TEST_ASSERT_TRUE(storage::begin(1000000));
+  SdInput input;
+  TEST_ASSERT_TRUE(input.file.openAudio("/track.mp3"));
+  Mp3Decoder dec;
+  TEST_ASSERT_TRUE(dec.openWithFile(input));
+  DrainResult result = drain(dec);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DecodeStatus::Finished),
+                          static_cast<uint8_t>(result.status));
+  TEST_ASSERT_TRUE(result.pcm == want);
+  dec.close();
+  input.close();
+  TEST_ASSERT_TRUE(input.file.openAudio("/track.mp3"));
+  TEST_ASSERT_TRUE(dec.openWithFile(input));
+  sdMock.failRead = true;
+  result = drain(dec);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DecodeStatus::Error),
+                          static_cast<uint8_t>(result.status));
+  TEST_ASSERT_TRUE(result.pcm.size() < want.size());
+  TEST_ASSERT_TRUE(std::equal(result.pcm.begin(), result.pcm.end(), want.begin()));
+  sdMock.failRead = false;
+  dec.close();
+  input.close();
+  storage::end();
+  TEST_ASSERT_TRUE(sdMock.files["/track.mp3"] == raw);
+}
+
 void setUp() {}
 void tearDown() {}
 
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_full_stream_matches_reference);
+  RUN_TEST(test_storage_input_decodes_fixture_without_changing_it);
   RUN_TEST(test_short_reads_produce_identical_pcm);
   RUN_TEST(test_short_reads_high_bitrate_identical_pcm);
   RUN_TEST(test_mono_and_other_rates_match_reference);

@@ -342,7 +342,7 @@ void Ui::drawBrowse(const BrowseSnapshot& b, bool full, uint32_t nowMs) {
       drawHeader("Browse");
       d.setTextColor(theme_.fg, theme_.bg);
       d.drawString("No SD card", 4, cfg::kScreenH / 2 - 10);
-      d.drawString("FAT32 only (not exFAT)", 4, cfg::kScreenH / 2 + 6);
+      d.drawString("FAT16/FAT32/exFAT", 4, cfg::kScreenH / 2 + 6);
     }
     drawHint("Ent retry  V views");
     return;

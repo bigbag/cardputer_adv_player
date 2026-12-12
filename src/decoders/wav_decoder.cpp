@@ -162,14 +162,12 @@ uint32_t wavSeekByteOffset(const WavInfo& info, uint32_t targetMs) {
   return static_cast<uint32_t>(offset);
 }
 
-#ifndef UNIT_TEST
-#include <SD.h>
-#include <FS.h>
+#include "../storage.hpp"
 
 namespace {
 
 size_t fileReadAt(void* context, uint32_t offset, uint8_t* destination, size_t size) {
-  auto* f = static_cast<fs::File*>(context);
+  auto* f = static_cast<storage::File*>(context);
   if (!f->seek(offset)) return 0;
   return f->read(destination, size);
 }
@@ -178,12 +176,13 @@ size_t fileReadAt(void* context, uint32_t offset, uint8_t* destination, size_t s
 
 bool WavDecoder::open(const char* path) {
   close();
-  fs::File f = SD.open(path, FILE_READ);
+  auto* f = new (std::nothrow) storage::File();
   if (!f) return false;
+  if (!f->openAudio(path)) { delete f; return false; }
 
-  info_ = wavParseStream(fileReadAt, &f, f.size());
+  info_ = wavParseStream(fileReadAt, f, static_cast<uint32_t>(f->size()));
   if (!info_.valid) {
-    f.close();
+    delete f;
     return false;
   }
 
@@ -193,24 +192,18 @@ bool WavDecoder::open(const char* path) {
   fmt_.bitsPerSample = info_.bitsPerSample;
   fmt_.durationMs = wavDurationMs(info_);
 
-  if (!f.seek(info_.dataOffset)) {
-    f.close();
+  if (!f->seek(info_.dataOffset)) {
+    delete f;
     return false;
   }
-  auto* held = new (std::nothrow) fs::File(std::move(f));
-  if (!held) {
-    f.close();
-    return false;
-  }
-  file_ = held;
+  file_ = f;
   bytesRead_ = 0;
   return true;
 }
 
 void WavDecoder::close() {
   if (file_) {
-    static_cast<fs::File*>(file_)->close();
-    delete static_cast<fs::File*>(file_);
+    delete static_cast<storage::File*>(file_);
     file_ = nullptr;
   }
   bytesRead_ = 0;
@@ -226,7 +219,7 @@ DecodeStatus WavDecoder::decode(int16_t* outStereo, size_t maxFrames, size_t* go
   if (!file_ || !outStereo || !gotFrames) return DecodeStatus::Error;
   *gotFrames = 0;
 
-  fs::File& f = *static_cast<fs::File*>(file_);
+  storage::File& f = *static_cast<storage::File*>(file_);
   const size_t frameBytes = info_.channels * 2;
   const uint32_t remaining = info_.dataSize - bytesRead_;
   if (remaining == 0) return DecodeStatus::Finished;
@@ -293,7 +286,7 @@ DecodeStatus WavDecoder::decode(int16_t* outStereo, size_t maxFrames, size_t* go
 bool WavDecoder::seekMs(uint32_t ms) {
   if (!file_) return false;
   const uint32_t byteOffset = wavSeekByteOffset(info_, ms);
-  fs::File& f = *static_cast<fs::File*>(file_);
+  storage::File& f = *static_cast<storage::File*>(file_);
   if (!f.seek(info_.dataOffset + byteOffset)) return false;
   bytesRead_ = byteOffset;
   return true;
@@ -305,13 +298,3 @@ uint32_t WavDecoder::positionMs() const {
   return static_cast<uint32_t>((uint64_t)bytesRead_ * 1000 / bytesPerSec);
 }
 
-#else
-
-bool WavDecoder::open(const char*) { return false; }
-void WavDecoder::close() {}
-AudioFormat WavDecoder::format() const { return fmt_; }
-DecodeStatus WavDecoder::decode(int16_t*, size_t, size_t*) { return DecodeStatus::Error; }
-bool WavDecoder::seekMs(uint32_t) { return false; }
-uint32_t WavDecoder::positionMs() const { return 0; }
-
-#endif

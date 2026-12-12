@@ -42,7 +42,5 @@ class WavDecoder : public IDecoder {
   AudioFormat fmt_{};
   WavInfo info_{};
   uint32_t bytesRead_ = 0;
-#ifndef UNIT_TEST
   void* file_ = nullptr;
-#endif
 };

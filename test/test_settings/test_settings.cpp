@@ -1,6 +1,6 @@
 #include <unity.h>
 #include "settings.hpp"
-#include "SD.h"
+#include <SdFat.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -9,13 +9,13 @@
 
 // Seed one file in the fake SD card.
 static void seed(const char* path, const char* text) {
-  SD.files[path] = std::vector<uint8_t>(text, text + std::strlen(text));
+  sdMock.files[path] = std::vector<uint8_t>(text, text + std::strlen(text));
 }
 
 // Return the full content of one file, or "" when it is absent.
 static std::string textOf(const char* path) {
-  auto it = SD.files.find(path);
-  if (it == SD.files.end()) return std::string();
+  auto it = sdMock.files.find(path);
+  if (it == sdMock.files.end()) return std::string();
   return std::string(it->second.begin(), it->second.end());
 }
 
@@ -25,7 +25,7 @@ void test_round_trip_persists_the_pair() {
   settings.setLastPath("/Music/book.mp3");
   settings.setLastPositionMs(42000);
   TEST_ASSERT_TRUE(settings.save());
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
 
   Settings restarted;
   restarted.load();
@@ -163,17 +163,38 @@ void test_short_write_keeps_the_previous_config() {
   TEST_ASSERT_TRUE(settings.save());
 
   settings.setLastPositionMs(2000);
-  SD.shortWrites = 1;
+  sdMock.shortWrites = 1;
   TEST_ASSERT_FALSE(settings.save());
-  SD.shortWrites = 0;
+  sdMock.shortWrites = 0;
 
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
   TEST_ASSERT_TRUE(textOf(Settings::kConfigPath).find("last_position_ms=1000") !=
                    std::string::npos);
 
   Settings restarted;
   restarted.load();
   TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
+}
+
+void test_sync_and_close_failures_keep_the_previous_config() {
+  for (bool failSync : {true, false}) {
+    sdMock.reset();
+    Settings settings;
+    settings.setLastPath("/m/one.mp3");
+    settings.setLastPositionMs(1000);
+    TEST_ASSERT_TRUE(settings.save());
+    settings.setLastPositionMs(2000);
+    sdMock.failSync = failSync;
+    sdMock.failClose = !failSync;
+    TEST_ASSERT_FALSE(settings.save());
+    sdMock.failSync = false;
+    sdMock.failClose = false;
+    TEST_ASSERT_TRUE(textOf(Settings::kConfigPath).find("last_position_ms=1000") !=
+                     std::string::npos);
+    Settings restarted;
+    restarted.load();
+    TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
+  }
 }
 
 void test_backup_rename_failure_keeps_the_current_config() {
@@ -184,14 +205,14 @@ void test_backup_rename_failure_keeps_the_current_config() {
   TEST_ASSERT_TRUE(settings.save());
 
   settings.setLastPositionMs(2000);
-  SD.failRenameSrc.insert(Settings::kConfigPath);
+  sdMock.failRenameSrc.insert(Settings::kConfigPath);
   TEST_ASSERT_FALSE(settings.save());
-  SD.failRenameSrc.clear();
+  sdMock.failRenameSrc.clear();
 
   TEST_ASSERT_TRUE(textOf(Settings::kConfigPath).find("last_position_ms=1000") !=
                    std::string::npos);
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigBackupPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigBackupPath));
 }
 
 void test_promotion_failure_restores_the_previous_config() {
@@ -202,18 +223,74 @@ void test_promotion_failure_restores_the_previous_config() {
   TEST_ASSERT_TRUE(settings.save());
 
   settings.setLastPositionMs(2000);
-  SD.failRenameSrc.insert(Settings::kConfigTmpPath);
+  sdMock.failRenameSrc.insert(Settings::kConfigTmpPath);
   TEST_ASSERT_FALSE(settings.save());
-  SD.failRenameSrc.clear();
+  sdMock.failRenameSrc.clear();
 
   TEST_ASSERT_TRUE(textOf(Settings::kConfigPath).find("last_position_ms=1000") !=
                    std::string::npos);
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigBackupPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigBackupPath));
 
   Settings restarted;
   restarted.load();
   TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
+}
+
+void test_partial_promotion_preserves_the_last_bookmark() {
+  for (bool blockCleanup : {false, true}) {
+    sdMock.reset();
+    Settings settings;
+    settings.setLastPath("/m/one.mp3");
+    settings.setLastPositionMs(1000);
+    TEST_ASSERT_TRUE(settings.save());
+    settings.setLastPositionMs(2000);
+    sdMock.failAfterCreate.insert(Settings::kConfigTmpPath);
+    if (blockCleanup) sdMock.failRemove.insert(Settings::kConfigPath);
+    TEST_ASSERT_FALSE(settings.save());
+
+    Settings restarted;
+    restarted.load();
+    TEST_ASSERT_EQUAL_STRING("/m/one.mp3", restarted.lastPath());
+    TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
+    if (blockCleanup) {
+      TEST_ASSERT_FALSE(restarted.save());
+      sdMock.failRemove.clear();
+    }
+    sdMock.failAfterCreate.clear();
+    TEST_ASSERT_TRUE(restarted.save());
+    restarted.load();
+    TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
+  }
+}
+
+void test_partial_restore_does_not_hide_the_backup() {
+  seed(Settings::kConfigPath, "last_path=/book.mp3\nlast_position_ms=1234\n");
+  Settings settings;
+  settings.load();
+  settings.setLastPositionMs(2000);
+  sdMock.failRenameSrc.insert(Settings::kConfigTmpPath);
+  sdMock.failAfterCreate.insert(Settings::kConfigBackupPath);
+  TEST_ASSERT_FALSE(settings.save());
+  Settings restarted;
+  restarted.load();
+  TEST_ASSERT_EQUAL_UINT32(1234, restarted.lastPositionMs());
+}
+
+void test_retry_does_not_unlink_shared_config_clusters() {
+  for (const char* other : {Settings::kConfigTmpPath, Settings::kConfigBackupPath}) {
+    sdMock.reset();
+    seed(Settings::kConfigPath, "last_path=/book.mp3\nlast_position_ms=1234\n");
+    sdMock.files[other] = sdMock.files[Settings::kConfigPath];
+    sdMock.firstClusters[other] = sdMock.firstClusters[Settings::kConfigPath] = 7;
+    Settings settings;
+    settings.load();
+    settings.setLastPositionMs(2000);
+    TEST_ASSERT_FALSE(settings.save());
+    TEST_ASSERT_TRUE(sdMock.files.count(other));
+    settings.load();
+    TEST_ASSERT_EQUAL_UINT32(1234, settings.lastPositionMs());
+  }
 }
 
 void test_restart_with_only_a_backup_recovers_and_heals() {
@@ -226,14 +303,14 @@ void test_restart_with_only_a_backup_recovers_and_heals() {
   // The promotion and the restore both fail. The backup holds the last
   // complete config.
   settings.setLastPositionMs(2000);
-  SD.failRenameSrc.insert(Settings::kConfigTmpPath);
-  SD.failRenameSrc.insert(Settings::kConfigBackupPath);
+  sdMock.failRenameSrc.insert(Settings::kConfigTmpPath);
+  sdMock.failRenameSrc.insert(Settings::kConfigBackupPath);
   TEST_ASSERT_FALSE(settings.save());
-  SD.failRenameSrc.clear();
+  sdMock.failRenameSrc.clear();
 
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigPath));
-  TEST_ASSERT_TRUE(SD.exists(Settings::kConfigBackupPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigPath));
+  TEST_ASSERT_TRUE(sdMock.files.count(Settings::kConfigBackupPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
 
   Settings restarted;
   restarted.load();
@@ -245,7 +322,7 @@ void test_restart_with_only_a_backup_recovers_and_heals() {
   Settings healed;
   healed.load();
   TEST_ASSERT_EQUAL_UINT32(1000, healed.lastPositionMs());
-  TEST_ASSERT_TRUE(SD.exists(Settings::kConfigPath));
+  TEST_ASSERT_TRUE(sdMock.files.count(Settings::kConfigPath));
 }
 
 void test_incomplete_tmp_file_is_never_loaded() {
@@ -264,22 +341,22 @@ void test_legacy_migration_writes_config_and_removes_legacy() {
   settings.load();
   TEST_ASSERT_EQUAL_STRING("/legacy/song.mp3", settings.lastPath());
   TEST_ASSERT_EQUAL_UINT32(7000, settings.lastPositionMs());
-  TEST_ASSERT_TRUE(SD.exists(Settings::kConfigPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigLegacyPath));
+  TEST_ASSERT_TRUE(sdMock.files.count(Settings::kConfigPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigLegacyPath));
 }
 
 void test_failed_migration_keeps_the_legacy_file() {
   seed(Settings::kConfigLegacyPath,
        "volume=40\nlast_path=/legacy/song.mp3\n");
-  SD.shortWrites = 1;
+  sdMock.shortWrites = 1;
   Settings settings;
   settings.load();
-  SD.shortWrites = 0;
+  sdMock.shortWrites = 0;
 
   TEST_ASSERT_EQUAL_INT(40, settings.volumePercent());
-  TEST_ASSERT_TRUE(SD.exists(Settings::kConfigLegacyPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigPath));
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigTmpPath));
+  TEST_ASSERT_TRUE(sdMock.files.count(Settings::kConfigLegacyPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigPath));
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigTmpPath));
 }
 
 void test_failed_file_operations_report_failure() {
@@ -288,16 +365,16 @@ void test_failed_file_operations_report_failure() {
   settings.setLastPath("/m/x.mp3");
   settings.setLastPositionMs(5);
 
-  SD.failOpenWrite = true;
+  sdMock.failOpenWrite = true;
   TEST_ASSERT_FALSE(settings.save());
-  SD.failOpenWrite = false;
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigPath));
+  sdMock.failOpenWrite = false;
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigPath));
 
-  SD.reset();
-  SD.failMkdir = true;
+  sdMock.reset();
+  sdMock.failMkdir = true;
   TEST_ASSERT_FALSE(settings.save());
-  SD.failMkdir = false;
-  TEST_ASSERT_FALSE(SD.exists(Settings::kConfigPath));
+  sdMock.failMkdir = false;
+  TEST_ASSERT_FALSE(sdMock.files.count(Settings::kConfigPath));
 }
 
 void test_stale_backup_removal_failure_keeps_the_current_bookmark() {
@@ -307,7 +384,7 @@ void test_stale_backup_removal_failure_keeps_the_current_bookmark() {
   settings.setLastPositionMs(1000);
   TEST_ASSERT_TRUE(settings.save());
   seed(Settings::kConfigBackupPath, "last_path=/old.mp3\nlast_position_ms=10\n");
-  SD.failRemove.insert(Settings::kConfigBackupPath);
+  sdMock.failRemove.insert(Settings::kConfigBackupPath);
   settings.setLastPositionMs(2000);
   TEST_ASSERT_FALSE(settings.save());
 
@@ -315,7 +392,7 @@ void test_stale_backup_removal_failure_keeps_the_current_bookmark() {
   restarted.load();
   TEST_ASSERT_EQUAL_STRING("/m/one.mp3", restarted.lastPath());
   TEST_ASSERT_EQUAL_UINT32(1000, restarted.lastPositionMs());
-  SD.failRemove.clear();
+  sdMock.failRemove.clear();
   TEST_ASSERT_TRUE(settings.save());
   restarted.load();
   TEST_ASSERT_EQUAL_UINT32(2000, restarted.lastPositionMs());
@@ -323,7 +400,7 @@ void test_stale_backup_removal_failure_keeps_the_current_bookmark() {
 
 void test_stale_temporary_file_can_be_truncated_when_remove_fails() {
   seed(Settings::kConfigTmpPath, "last_path=/old.mp3\nlast_position_ms=1000\n");
-  SD.failRemove.insert(Settings::kConfigTmpPath);
+  sdMock.failRemove.insert(Settings::kConfigTmpPath);
   Settings settings;
   settings.load();
   settings.setLastPath("/new.mp3");
@@ -550,7 +627,7 @@ void test_theme_cycle_reaches_monokai_and_restores_saved_selection() {
   TEST_ASSERT_EQUAL_STRING("Monokai", restarted.theme().name);
 }
 
-void setUp() { SD.reset(); }
+void setUp() { sdMock.reset(); }
 void tearDown() {}
 
 int main() {
@@ -565,8 +642,12 @@ int main() {
   RUN_TEST(test_timeout_parse_rejects_garbage);
   RUN_TEST(test_timeout_parse_rejects_overflow);
   RUN_TEST(test_short_write_keeps_the_previous_config);
+  RUN_TEST(test_sync_and_close_failures_keep_the_previous_config);
   RUN_TEST(test_backup_rename_failure_keeps_the_current_config);
   RUN_TEST(test_promotion_failure_restores_the_previous_config);
+  RUN_TEST(test_partial_promotion_preserves_the_last_bookmark);
+  RUN_TEST(test_partial_restore_does_not_hide_the_backup);
+  RUN_TEST(test_retry_does_not_unlink_shared_config_clusters);
   RUN_TEST(test_restart_with_only_a_backup_recovers_and_heals);
   RUN_TEST(test_incomplete_tmp_file_is_never_loaded);
   RUN_TEST(test_legacy_migration_writes_config_and_removes_legacy);

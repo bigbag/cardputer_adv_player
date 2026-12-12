@@ -1,5 +1,6 @@
 #include <unity.h>
 #include "decoders/wav_decoder.hpp"
+#include "storage.hpp"
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
@@ -466,12 +467,88 @@ void test_duration_and_seek_helpers() {
   TEST_ASSERT_EQUAL_UINT32(2, wavSeekByteOffset(tiny, UINT32_MAX));
 }
 
+void test_storage_wav_decodes_and_seeks_without_changing_file() {
+  WavFile wav = simpleWav(2, 44100, 8);
+  std::vector<uint8_t> bytes(wav.logicalSize);
+  for (const auto& seg : wav.segs) {
+    std::copy(seg.second.begin(), seg.second.end(), bytes.begin() + seg.first);
+  }
+  bytes[44] = 1;
+  bytes[46] = 2;
+  bytes[48] = 3;
+  bytes[50] = 4;
+  sdMock.reset();
+  sdMock.files["/track.wav"] = bytes;
+  TEST_ASSERT_TRUE(storage::begin(1000000));
+  WavDecoder dec;
+  TEST_ASSERT_TRUE(dec.open("/track.wav"));
+  int16_t pcm[4]{};
+  size_t frames = 0;
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DecodeStatus::Ok),
+                          static_cast<uint8_t>(dec.decode(pcm, 2, &frames)));
+  TEST_ASSERT_EQUAL_UINT32(2, frames);
+  const int16_t expected[] = {1, 2, 3, 4};
+  TEST_ASSERT_EQUAL_INT16_ARRAY(expected, pcm, 4);
+  TEST_ASSERT_TRUE(dec.seekMs(0));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DecodeStatus::Ok),
+                          static_cast<uint8_t>(dec.decode(pcm, 2, &frames)));
+  TEST_ASSERT_EQUAL_UINT32(2, frames);
+  TEST_ASSERT_EQUAL_INT16_ARRAY(expected, pcm, 4);
+  dec.close();
+  storage::end();
+  TEST_ASSERT_TRUE(sdMock.files["/track.wav"] == bytes);
+}
+
+void test_storage_wav_rejects_oversized_file() {
+  WavFile wav = simpleWav(2, 44100, 4);
+  std::vector<uint8_t> bytes(wav.logicalSize);
+  for (const auto& seg : wav.segs) {
+    std::copy(seg.second.begin(), seg.second.end(), bytes.begin() + seg.first);
+  }
+  sdMock.reset();
+  sdMock.files["/track.wav"] = bytes;
+  sdMock.fileSizes["/track.wav"] = uint64_t{1} << 32;
+  TEST_ASSERT_TRUE(storage::begin(1000000));
+  WavDecoder dec;
+  TEST_ASSERT_FALSE(dec.open("/track.wav"));
+  sdMock.fileSizes.erase("/track.wav");
+  TEST_ASSERT_TRUE(dec.open("/track.wav"));
+  dec.close();
+  storage::end();
+  TEST_ASSERT_TRUE(sdMock.files["/track.wav"] == bytes);
+}
+
+void test_storage_wav_read_error_is_decode_error() {
+  WavFile wav = simpleWav(2, 44100, 4);
+  std::vector<uint8_t> bytes(wav.logicalSize);
+  for (const auto& seg : wav.segs) {
+    std::copy(seg.second.begin(), seg.second.end(), bytes.begin() + seg.first);
+  }
+  sdMock.reset();
+  sdMock.files["/track.wav"] = bytes;
+  TEST_ASSERT_TRUE(storage::begin(1000000));
+  WavDecoder dec;
+  TEST_ASSERT_TRUE(dec.open("/track.wav"));
+  sdMock.failRead = true;
+  int16_t pcm[2]{};
+  size_t frames = 1;
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DecodeStatus::Error),
+                          static_cast<uint8_t>(dec.decode(pcm, 1, &frames)));
+  TEST_ASSERT_EQUAL_UINT32(0, frames);
+  sdMock.failRead = false;
+  dec.close();
+  storage::end();
+}
+
 void setUp() {}
 void tearDown() {}
 
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_valid_stereo_44100);
+  RUN_TEST(test_storage_wav_decodes_and_seeks_without_changing_file);
+  RUN_TEST(test_storage_wav_rejects_oversized_file);
+  RUN_TEST(test_storage_wav_read_error_is_decode_error);
   RUN_TEST(test_valid_mono_22050);
   RUN_TEST(test_fmt_with_extension_accepted);
   RUN_TEST(test_reject_ieee_float);

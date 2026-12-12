@@ -19,8 +19,6 @@
 
 #ifdef UNIT_TEST
 #include "mp3_test_file.hpp"
-#else
-#include <SD.h>
 #endif
 
 struct Mp3Decoder::Impl {
@@ -490,8 +488,7 @@ bool Mp3Decoder::open(const char* path) {
   if (!path) return false;
   auto* in = new (std::nothrow) SdInput();
   if (!in) return false;
-  in->file = SD.open(path, FILE_READ);
-  if (!in->valid()) { delete in; return false; }
+  if (!in->file.openAudio(path)) { delete in; return false; }
   if (!openInput(*in)) { in->close(); delete in; return false; }
   impl_->ownsInput = true;
   return true;

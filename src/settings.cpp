@@ -6,8 +6,8 @@
 #include <cctype>
 #include <cerrno>
 
-#include <SD.h>
-#include <FS.h>
+#include "storage.hpp"
+#include <Arduino.h>
 
 // Save settings through a temporary file.
 // Create the directory if necessary.
@@ -243,29 +243,24 @@ bool Settings::parseLine(const char* line) {
 void Settings::load() {
   applyDefaults();
 
-  // Load the canonical config. Without it, prefer the recovery backup over
-  // the legacy root file. A temporary file is never a config.
-  const char* path = kConfigPath;
-  bool migrating = false;
-  if (!SD.exists(kConfigPath)) {
-    if (SD.exists(kConfigBackupPath)) {
-      path = kConfigBackupPath;
-      Serial.println("[cfg] config missing — loading recovery backup");
-    } else if (SD.exists(kConfigLegacyPath)) {
-      path = kConfigLegacyPath;
-      migrating = true;
-      Serial.println("[cfg] migrating /asvmp3.cfg → /.asvmp3/config.cfg");
+  storage::File f;
+  const char* path = nullptr;
+  const char* candidates[] = {kConfigPath, kConfigBackupPath, kConfigLegacyPath};
+  for (const char* candidate : candidates) {
+    if (!storage::exists(candidate)) continue;
+    if (!f.open(candidate) || f.isDirectory()) {
+      Serial.printf("[cfg] open read failed %s\n", candidate);
+      return;
     }
+    // SdFat can leave an empty destination after a failed rename.
+    if (f.size()) {
+      path = candidate;
+      break;
+    }
+    if (!f.close()) return;
   }
-
-  if (!SD.exists(path)) {
-    Serial.printf("[cfg] no %s — defaults (will create on save)\n", kConfigPath);
-    return;
-  }
-
-  File f = SD.open(path, FILE_READ);
-  if (!f) {
-    Serial.printf("[cfg] open read failed %s\n", path);
+  if (!path) {
+    Serial.println("[cfg] no saved config — defaults");
     return;
   }
 
@@ -312,21 +307,42 @@ void Settings::load() {
 
   // Remove the legacy file only after the new config is complete on the card.
   // A failed save keeps it for the next boot.
-  if (migrating) {
+  if (path == kConfigLegacyPath) {
     if (save()) {
-      SD.remove(kConfigLegacyPath);
+      storage::remove(kConfigLegacyPath);
     } else {
       Serial.println("[cfg] migration save failed — keeping /asvmp3.cfg");
     }
   }
 }
 
+static bool prepareConfig(bool& hasMain) {
+  hasMain = storage::exists(Settings::kConfigPath);
+  if (!hasMain) return true;
+  storage::File main;
+  if (!main.open(Settings::kConfigPath) || main.isDirectory()) return false;
+  hasMain = main.size() != 0;
+  if (!main.close()) return false;
+  return hasMain || storage::remove(Settings::kConfigPath);
+}
+
+// An interrupted rename can leave two names for the same cluster chain.
+static bool safeToDiscard(const char* path) {
+  storage::File other;
+  if (!other.open(path) || other.isDirectory()) return false;
+  const uint32_t cluster = other.firstCluster();
+  if (!other.close()) return false;
+  if (!cluster || !storage::exists(Settings::kConfigPath)) return true;
+  storage::File main;
+  return main.open(Settings::kConfigPath) && main.firstCluster() != cluster;
+}
+
 bool Settings::save() {
   clamp();
 
   // Create the config directory. The browser skips names that start with ".".
-  if (!SD.exists(kConfigDir)) {
-    if (!SD.mkdir(kConfigDir)) {
+  if (!storage::exists(kConfigDir)) {
+    if (!storage::mkdir(kConfigDir)) {
       Serial.printf("[cfg] SAVE FAIL mkdir %s\n", kConfigDir);
       return false;
     }
@@ -334,12 +350,13 @@ bool Settings::save() {
   }
 
   // Write the temporary file before replacing the config file.
-  if (SD.exists(kConfigTmpPath)) {
-    SD.remove(kConfigTmpPath);
+  if (storage::exists(kConfigTmpPath)) {
+    if (!safeToDiscard(kConfigTmpPath)) return false;
+    storage::remove(kConfigTmpPath);
   }
 
-  File f = SD.open(kConfigTmpPath, FILE_WRITE);
-  if (!f) {
+  storage::File f;
+  if (!f.open(kConfigTmpPath, storage::Mode::Write)) {
     Serial.printf("[cfg] SAVE FAIL open %s\n", kConfigTmpPath);
     return false;
   }
@@ -393,35 +410,49 @@ bool Settings::save() {
   }
 
 
-  f.flush();
-  const size_t sz = f.size();
-  f.close();
+  const bool synced = f.sync();
+  const uint64_t sz = f.size();
+  const bool closed = f.close();
 
   // Exact counts and final size prove the temporary file is complete.
-  if (!ok || written != expected || sz != expected) {
-    Serial.printf("[cfg] SAVE FAIL short write %u/%u — discard tmp\n",
+  if (!ok || !synced || !closed || written != expected || sz != expected) {
+    Serial.printf("[cfg] SAVE FAIL incomplete temporary file %u/%u — discard tmp\n",
                   static_cast<unsigned>(sz), static_cast<unsigned>(expected));
-    SD.remove(kConfigTmpPath);
+    storage::remove(kConfigTmpPath);
     return false;
   }
 
   // Keep the current config as the recovery backup while promoting the new one.
-  const bool hadMain = SD.exists(kConfigPath);
+  bool hadMain;
+  if (!prepareConfig(hadMain)) {
+    storage::remove(kConfigTmpPath);
+    return false;
+  }
   if (hadMain) {
-    if (SD.exists(kConfigBackupPath)) SD.remove(kConfigBackupPath);
-    if (!SD.rename(kConfigPath, kConfigBackupPath)) {
+    if (storage::exists(kConfigBackupPath) &&
+        (!safeToDiscard(kConfigBackupPath) || !storage::remove(kConfigBackupPath))) {
+      storage::remove(kConfigTmpPath);
+      return false;
+    }
+    if (!storage::rename(kConfigPath, kConfigBackupPath)) {
       Serial.printf("[cfg] SAVE FAIL backup rename %s\n", kConfigPath);
-      SD.remove(kConfigTmpPath);
+      storage::remove(kConfigTmpPath);
       return false;
     }
   }
-  if (!SD.rename(kConfigTmpPath, kConfigPath)) {
-    Serial.println("[cfg] SAVE FAIL promotion — restoring backup");
-    SD.remove(kConfigTmpPath);
-    if (hadMain) SD.rename(kConfigBackupPath, kConfigPath);
+  if (!storage::rename(kConfigTmpPath, kConfigPath)) {
+    bool hasDestination;
+    if (!prepareConfig(hasDestination) || hasDestination) {
+      Serial.println("[cfg] SAVE FAIL promotion — keeping backup");
+      return false;
+    }
+    storage::remove(kConfigTmpPath);
+    if (hadMain && !storage::rename(kConfigBackupPath, kConfigPath)) {
+      Serial.println("[cfg] SAVE FAIL restore — keeping backup");
+    }
     return false;
   }
-  if (hadMain) SD.remove(kConfigBackupPath);
+  if (storage::exists(kConfigBackupPath)) storage::remove(kConfigBackupPath);
 
   Serial.printf("[cfg] saved %s vol=%d bright=%u timeout=%lu theme=%s autonext=%s (%u bytes)\n",
                 kConfigPath, volume_, static_cast<unsigned>(brightness_),

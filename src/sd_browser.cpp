@@ -2,18 +2,10 @@
 #include "path_utils.hpp"
 #include "config.hpp"
 
-#include <SD.h>
-#include <SPI.h>
+#include "storage.hpp"
+#include <Arduino.h>
 #include <cstring>
 #include <algorithm>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <cerrno>
-#include <cstdio>
-
-// The ESP32 Arduino SD library mounts the card at this VFS path.
-// This is the SD.begin default.
-static constexpr const char* kSdMount = "/sd";
 
 static int cmpInsensitive(const char* a, const char* b) {
   while (*a && *b) {
@@ -34,22 +26,7 @@ static bool isAbsolutePath(const char* path) {
   return path && path[0] == '/';
 }
 
-// Build the absolute VFS path from "/sd" and relPath. relPath must start with "/".
-static bool makeVfsPath(char* out, size_t cap, const char* relPath) {
-  if (!out || cap < 4 || !relPath) return false;
-  if (relPath[0] == '/' && relPath[1] == '\0') {
-    std::snprintf(out, cap, "%s", kSdMount);
-    return true;
-  }
-  int n = std::snprintf(out, cap, "%s%s", kSdMount, relPath);
-  return n > 0 && static_cast<size_t>(n) < cap;
-}
-
 bool SdBrowser::begin() {
-  pinMode(cfg::kSdCs, OUTPUT);
-  digitalWrite(cfg::kSdCs, HIGH);
-  SPI.begin(cfg::kSdSck, cfg::kSdMiso, cfg::kSdMosi, cfg::kSdCs);
-
   // Start at cfg::kSdSpiHz. Try the next speed only if the mount fails.
   static const uint32_t kSpeeds[] = {
       cfg::kSdSpiHz,  // 4 MHz by default
@@ -60,12 +37,11 @@ bool SdBrowser::begin() {
   sdOk_ = false;
   history_.clear();
   for (uint32_t hz : kSpeeds) {
-    SD.end();
+    storage::end();
     delay(20);
-    if (SD.begin(cfg::kSdCs, SPI, hz)) {
+    if (storage::begin(hz)) {
       sdOk_ = true;
-      Serial.printf("[sd] mount ok @ %lu Hz (vfs %s)\n",
-                    static_cast<unsigned long>(hz), kSdMount);
+      Serial.printf("[sd] mount ok @ %lu Hz\n", static_cast<unsigned long>(hz));
       break;
     }
     Serial.printf("[sd] mount fail @ %lu Hz\n", static_cast<unsigned long>(hz));
@@ -75,13 +51,13 @@ bool SdBrowser::begin() {
     std::strcpy(path_, "/");
     // App lists the folder after begin. Do not scan the same folder here.
   } else {
-    Serial.println("[sd] No card or unsupported FS (need FAT16/FAT32, not exFAT)");
+    Serial.println("[sd] No card or unsupported filesystem");
   }
   return sdOk_;
 }
 
 bool SdBrowser::remount() {
-  SD.end();
+  storage::end();
   sdOk_ = false;
   return begin();
 }
@@ -90,27 +66,14 @@ bool SdBrowser::sdOk() const { return sdOk_; }
 
 FileStatus SdBrowser::fileStatus(const char* absPath) {
   if (!sdOk_) return FileStatus::Unavailable;
-  if (SD.exists(absPath)) return FileStatus::Present;
-#ifndef UNIT_TEST
-  char vfsPath[cfg::kMaxPathLen + 8];
-  if (!makeVfsPath(vfsPath, sizeof(vfsPath), absPath)) return FileStatus::Unavailable;
-  struct stat info{};
-  if (::stat(vfsPath, &info) == 0) return FileStatus::Present;
-  if (errno != ENOENT && errno != ENOTDIR) {
-    sdOk_ = false;
-    return FileStatus::Unavailable;
+  switch (storage::status(absPath)) {
+    case storage::Status::Present: return FileStatus::Present;
+    case storage::Status::Missing: return FileStatus::Missing;
+    case storage::Status::Unavailable:
+      sdOk_ = false;
+      return FileStatus::Unavailable;
   }
-#endif
-  // Probe the card, not only cached directory data, before deleting a bookmark.
-  uint8_t sector[512];
-  File root = SD.open("/");
-  const bool readable = root && root.isDirectory() && SD.readRAW(sector, 0);
-  root.close();
-  if (!readable) {
-    sdOk_ = false;
-    return FileStatus::Unavailable;
-  }
-  return FileStatus::Missing;
+  return FileStatus::Unavailable;
 }
 
 bool SdBrowser::listCurrent() {
@@ -119,142 +82,44 @@ bool SdBrowser::listCurrent() {
   cursor_ = 0;
   scroll_ = 0;
   if (!sdOk_) return false;
-#ifdef UNIT_TEST
-  const bool ok = listCurrentArduino();
-  if (!ok && std::strcmp(path_, "/") == 0) sdOk_ = false;
-  return ok;
-#else
-
-  const uint32_t t0 = millis();
-
-  // Use POSIX readdir to avoid opening a File object for each entry.
-  // FATFS caches directory sectors. Read entries through one directory stream.
-  char vfsPath[cfg::kMaxPathLen + 8];
-  if (!makeVfsPath(vfsPath, sizeof(vfsPath), path_)) {
-    Serial.println("[sd] path too long");
-    return false;
-  }
-
-  DIR* dir = ::opendir(vfsPath);
-  if (!dir) {
-    Serial.printf("[sd] opendir(%s) failed — Arduino fallback\n", vfsPath);
-    const bool ok = listCurrentArduino();
-    if (!ok && std::strcmp(path_, "/") == 0) sdOk_ = false;
-    return ok;
-  }
-
-  // Reserve a path buffer for entries that need a stat call.
-  char childPath[cfg::kMaxPathLen + 16];
-  bool readFailed = false;
-
-  while (true) {
-    errno = 0;
-    struct dirent* ent = ::readdir(dir);
-    if (!ent) {
-      if (errno != 0) {
-        Serial.printf("[sd] readdir errno=%d\n", errno);
-        truncated_ = true;
-        readFailed = true;
-      }
-      break;
-    }
-
-    const char* name = ent->d_name;
-    // Skip dot entries: hidden files and the "." and ".." entries.
-    if (!name || name[0] == '\0' || name[0] == '.') continue;
-
-    bool isDir = false;
-    bool known = true;
-    // The ESP-IDF dirent may define only DT_DIR, DT_REG, and DT_UNKNOWN.
-    if (ent->d_type == DT_DIR) {
-      isDir = true;
-    } else if (ent->d_type == DT_REG) {
-      isDir = false;
-    } else {
-      known = false;  // Check the entry type with stat.
-    }
-
-    if (!known) {
-      // Call stat only when d_type does not identify the entry.
-      const int n = std::snprintf(childPath, sizeof(childPath), "%s/%s", vfsPath, name);
-      if (n <= 0 || static_cast<size_t>(n) >= sizeof(childPath)) continue;
-      struct stat st{};
-      if (::stat(childPath, &st) != 0) continue;
-      isDir = S_ISDIR(st.st_mode);
-      if (!isDir && !S_ISREG(st.st_mode)) continue;
-    }
-
-    if (!isDir && !isAudioName(name)) continue;
-    if (std::strlen(name) >= cfg::kMaxNameLen) {
-      truncated_ = true;
-      continue;
-    }
-
-    if (count_ >= cfg::kMaxDirEntries) {
-      truncated_ = true;
-      break;
-    }
-
-    std::strncpy(entries_[count_].name, name, cfg::kMaxNameLen - 1);
-    entries_[count_].name[cfg::kMaxNameLen - 1] = '\0';
-    entries_[count_].kind = isDir ? EntryKind::Dir : path::kindFromName(name);
-    ++count_;
-  }
-
-  ::closedir(dir);
-  sortEntries();
-
-  const uint32_t dt = millis() - t0;
-  Serial.printf("[sd] list %s → %u entries%s in %lums (readdir)\n", path_,
-                static_cast<unsigned>(count_), truncated_ ? " (trunc)" : "",
-                static_cast<unsigned long>(dt));
-  if (readFailed) {
+  storage::File dir;
+  if (!dir.open(path_) || !dir.isDirectory()) {
     if (std::strcmp(path_, "/") == 0) sdOk_ = false;
     return false;
   }
-  return true;
-#endif
-}
 
-bool SdBrowser::listCurrentArduino() {
-  File dir = SD.open(path_);
-  if (!dir || !dir.isDirectory()) {
-    if (dir) dir.close();
-    return false;
-  }
-
-  // getNextFileName(isDir) reads names without opening a File per child.
+  bool readFailed = false;
+  char name[cfg::kMaxNameLen];
   while (true) {
     bool isDir = false;
-    String full = dir.getNextFileName(&isDir);
-    if (full.length() == 0) break;
-
-    // full is an absolute path under the mount or a relative path. Take the basename.
-    const char* p = full.c_str();
-    const char* slash = std::strrchr(p, '/');
-    const char* name = slash ? slash + 1 : p;
-    if (!name || name[0] == '\0' || name[0] == '.') continue;
-    if (!isDir && !isAudioName(name)) continue;
-    if (std::strlen(name) >= cfg::kMaxNameLen) {
+    const storage::Next result = dir.next(name, sizeof(name), isDir);
+    if (result == storage::Next::End) break;
+    if (result == storage::Next::Error) {
+      truncated_ = true;
+      readFailed = true;
+      break;
+    }
+    if (result == storage::Next::TooLong) {
       truncated_ = true;
       continue;
     }
-
+    if (name[0] == '\0' || name[0] == '.') continue;
+    if (!isDir && !isAudioName(name)) continue;
     if (count_ >= cfg::kMaxDirEntries) {
       truncated_ = true;
       break;
     }
-    std::strncpy(entries_[count_].name, name, cfg::kMaxNameLen - 1);
-    entries_[count_].name[cfg::kMaxNameLen - 1] = '\0';
+    std::strcpy(entries_[count_].name, name);
     entries_[count_].kind = isDir ? EntryKind::Dir : path::kindFromName(name);
     ++count_;
   }
 
   dir.close();
   sortEntries();
-  Serial.printf("[sd] list %s → %u entries%s (arduino)\n", path_,
+  Serial.printf("[sd] list %s → %u entries%s\n", path_,
                 static_cast<unsigned>(count_), truncated_ ? " (trunc)" : "");
-  return true;
+  if (readFailed && std::strcmp(path_, "/") == 0) sdOk_ = false;
+  return !readFailed;
 }
 
 bool SdBrowser::enter(const char* name) {
@@ -357,7 +222,7 @@ bool SdBrowser::nextAudioAfter(const char* fileName, char* outPath, size_t outCa
 
 bool SdBrowser::revealPath(const char* absPath) {
   if (!absPath || absPath[0] != '/' || !sdOk_) return false;
-  if (!SD.exists(absPath)) return false;
+  if (!storage::exists(absPath)) return false;
 
   char dir[cfg::kMaxPathLen];
   char name[cfg::kMaxNameLen];

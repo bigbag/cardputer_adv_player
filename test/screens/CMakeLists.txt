@@ -26,11 +26,12 @@ target_include_directories(gfx PUBLIC ${M5GFX})
 target_compile_definitions(gfx PUBLIC LGFX_LINUX_FB)
 
 add_executable(screens screens.cpp ${ROOT}/src/ui.cpp
-  ${ROOT}/src/settings.cpp ${ROOT}/src/path_utils.cpp)
+  ${ROOT}/src/settings.cpp ${ROOT}/src/path_utils.cpp ${ROOT}/src/storage.cpp)
 target_include_directories(screens PRIVATE stubs ${ROOT}/include ${ROOT}/src
   ${ROOT}/test/support ${ROOT}/test/support/ui)
 target_compile_definitions(screens PRIVATE UNIT_TEST)
-target_link_libraries(screens PRIVATE gfx)
+find_package(Threads REQUIRED)
+target_link_libraries(screens PRIVATE gfx Threads::Threads)
 
 enable_testing()
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)

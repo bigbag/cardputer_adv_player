@@ -150,8 +150,13 @@ product:
 - **`AudioOut`** (`src/audio_out.cpp`) initializes the ES8311 over I2C.
   It transmits audio as an I2S master. It applies gain to PCM samples.
   It can play a test tone.
-- **`SdBrowser`** lists the FAT directory with `readdir`.
+- **`SdBrowser`** lists FAT16, FAT32, and exFAT directories through `storage`.
   It opens folders. It finds the next or previous audio file in the current folder.
+- **`storage`** uses SdFat 2.3.1 with UTF-8 file names.
+  One mutex protects filesystem operations across the application and audio task.
+  Directory scans release it between entries. Audio reads release it between calls.
+  File handles close their resources before the card unmounts.
+  Audio files open read-only. Files of 4 GiB or larger fail before size conversion.
 - **`Settings`** — stores `/.asvmp3/config.cfg` on the SD card. Keys
   include volume, theme, `last_path`, `last_position_ms`, Recent slots,
   `browser_path`, and `browser_item`.
@@ -392,7 +397,7 @@ Idle shutdown proceeds only after a successful save.
 Settings writes a temporary config and checks its exact write count and size.
 It moves the main config to `config.cfg.bak` before it promotes the temporary file.
 A failed promotion preserves the previous config in the main file or the backup.
-Startup prefers the main file, then the backup, then the legacy root config.
+Startup skips empty files. It tries the main file, the backup, then the legacy root config.
 Startup never loads the temporary file. A failed legacy migration retains the source file.
 This sequence permits recovery from an interrupted replacement.
 It does not guarantee recovery from physical SD or FAT corruption.
