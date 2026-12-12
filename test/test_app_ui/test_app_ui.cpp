@@ -414,6 +414,34 @@ void test_carousel_cancel_open_and_nested_returns() {
   saveImage("views");
 }
 
+void test_carousel_keeps_icons_above_their_labels_across_wraparound() {
+  App app;
+  app.begin();
+  app.handle(Action::Views);
+  for (const char* title : {"Browse", "Recent", "Playing", "Settings", "System", "Browse"}) {
+    auto& commands = M5Cardputer.Display.commands;
+    commands.clear();
+    draw(app);
+    const auto& theme = app.settings_.theme();
+    TEST_ASSERT_TRUE(text(title));
+    TEST_ASSERT_EQUAL(std::strcmp(title, "Playing") == 0, text("Open a file in Browse"));
+    int labels = 0;
+    for (const auto& label : commands) {
+      if (label.kind != NativeDraw::Text || label.y < cfg::kHeaderH ||
+          label.y >= cfg::kScreenH - cfg::kHintBarH || label.text == "Open a file in Browse") continue;
+      ++labels;
+      TEST_ASSERT_EQUAL_HEX16(label.text == title ? theme.selectFg : theme.fg, label.color);
+      TEST_ASSERT_TRUE_MESSAGE(std::any_of(commands.begin(), commands.end(), [&](const NativeDraw& op) {
+        return op.kind != NativeDraw::Text && op.color == label.color &&
+               op.y >= cfg::kHeaderH && op.y + op.h <= label.y &&
+               op.x >= label.x && op.x + op.w <= label.x + label.w;
+      }), label.text.c_str());
+    }
+    TEST_ASSERT_EQUAL(3, labels);
+    app.handle(Action::VolUp);
+  }
+}
+
 void test_carousel_does_not_open_player_without_track() {
   App app;
   app.handle(Action::Views);
@@ -802,8 +830,9 @@ void test_color_theme_roles_load_from_saved_names_and_indices() {
           TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("Cardputer-ADV"));
           break;
         case Screen::Views:
-          TEST_ASSERT_EQUAL_HEX16(theme.accent, textColor("System"));
-          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("< Settings"));
+          TEST_ASSERT_EQUAL_HEX16(theme.selectFg, textColor("System"));
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("Settings"));
+          TEST_ASSERT_EQUAL_HEX16(theme.fg, textColor("Browse"));
           break;
       }
       char image[32];
@@ -852,6 +881,7 @@ int main() {
   RUN_TEST(test_missing_other_file_preserves_active_file);
   RUN_TEST(test_sd_retry_does_not_overwrite_loaded_bookmark);
   RUN_TEST(test_carousel_cancel_open_and_nested_returns);
+  RUN_TEST(test_carousel_keeps_icons_above_their_labels_across_wraparound);
   RUN_TEST(test_carousel_does_not_open_player_without_track);
   RUN_TEST(test_carousel_revisits_do_not_create_back_cycles);
   RUN_TEST(test_cursor_change_only_repaints_changed_browse_rows);

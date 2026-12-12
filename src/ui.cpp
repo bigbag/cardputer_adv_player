@@ -531,6 +531,52 @@ void Ui::drawPlaying(const PlayerSnapshot& p, bool full, uint32_t nowMs) {
   drawHint("Spc Pause  ,/ Vol  V Views");
 }
 
+static void drawViewIcon(Screen view, int cx, int cy, int scale, uint16_t color) {
+  auto& d = M5Cardputer.Display;
+  const int x = cx - 6 * scale;
+  const int y = cy - 6 * scale;
+  auto bar = [&](int left, int top, int w, int h) {
+    d.fillRect(x + left * scale, y + top * scale, w * scale, h * scale, color);
+  };
+  switch (view) {
+    case Screen::Browse:
+      bar(0, 1, 6, 1);
+      bar(0, 2, 1, 9);
+      bar(5, 2, 1, 1);
+      bar(1, 3, 11, 1);
+      bar(11, 4, 1, 7);
+      bar(1, 10, 10, 1);
+      break;
+    case Screen::Recent:
+    case Screen::System:
+      for (int i = 0; i < scale; ++i) {
+        const int size = 12 * scale - 2 * i;
+        d.drawRect(x + i, y + i, size, size, color);
+      }
+      if (view == Screen::Recent) {
+        bar(5, 2, 1, 5);
+        bar(6, 6, 4, 1);
+      } else {
+        bar(5, 2, 2, 2);
+        bar(5, 5, 2, 5);
+      }
+      break;
+    case Screen::Playing:
+      for (int i = 0; i < 6 * scale; ++i) {
+        d.fillRect(x, y + i, 2 * i + 1, 1, color);
+        d.fillRect(x, y + 12 * scale - 1 - i, 2 * i + 1, 1, color);
+      }
+      break;
+    case Screen::Settings:
+      for (int i = 0; i < 3; ++i) {
+        bar(0, 1 + 4 * i, 12, 1);
+        bar(i == 1 ? 8 : 2, 4 * i, 2, 3);
+      }
+      break;
+    case Screen::Views: break;
+  }
+}
+
 void Ui::drawViews(Screen selected, bool hasTrack) {
   auto& d = M5Cardputer.Display;
   d.fillRect(0, 0, cfg::kScreenW, cfg::kScreenH - cfg::kHintBarH, theme_.bg);
@@ -540,22 +586,25 @@ void Ui::drawViews(Screen selected, bool hasTrack) {
   std::snprintf(header, sizeof(header), "Views %u/%u", static_cast<unsigned>(index + 1),
                 static_cast<unsigned>(ViewNavigation::kCount));
   drawHeader(header);
-  const char* label = ViewNavigation::label(selected);
-  d.setTextColor(theme_.accent, theme_.bg);
-  d.setFont(&fonts::efontJA_24);
-  d.drawString(label, (cfg::kScreenW - d.textWidth(label)) / 2, 34);
-  d.setFont(&fonts::efontJA_16);
-  d.setTextColor(theme_.fg, theme_.bg);
-  char neighbor[24];
-  std::snprintf(neighbor, sizeof(neighbor), "< %s",
-                ViewNavigation::label(ViewNavigation::view(index + ViewNavigation::kCount - 1)));
-  d.drawString(neighbor, 4, 68);
-  std::snprintf(neighbor, sizeof(neighbor), "%s >",
-                ViewNavigation::label(ViewNavigation::view(index + 1)));
-  d.drawString(neighbor, cfg::kScreenW - 4 - d.textWidth(neighbor), 68);
-  if (selected == Screen::Playing && !hasTrack) {
-    d.setTextColor(theme_.fg, theme_.bg);
-    d.drawString("Open a file in Browse", 4, 94);
+  const bool needsTrack = selected == Screen::Playing && !hasTrack;
+  constexpr int center = cfg::kScreenW / 2;
+  constexpr int side = 68;
+  const int top = needsTrack ? 22 : 31;
+  d.fillRect(side, top, cfg::kScreenW - 2 * side, 72, theme_.selectBg);
+  auto drawItem = [&](Screen view, int cx, bool active) {
+    const uint16_t fg = active ? theme_.selectFg : theme_.fg;
+    drawViewIcon(view, cx, top + 24, active ? 3 : 2, fg);
+    d.setTextColor(fg, active ? theme_.selectBg : theme_.bg);
+    d.setFont(active ? &fonts::efontJA_24 : &fonts::efontJA_16);
+    const char* label = ViewNavigation::label(view);
+    d.drawString(label, cx - d.textWidth(label) / 2, top + (active ? 44 : 48));
+  };
+  drawItem(ViewNavigation::view(index + ViewNavigation::kCount - 1), side / 2, false);
+  drawItem(selected, center, true);
+  drawItem(ViewNavigation::view(index + 1), cfg::kScreenW - side / 2, false);
+  if (needsTrack) {
+    const char* message = "Open a file in Browse";
+    d.drawString(message, center - d.textWidth(message) / 2, 98);
   }
   drawHint(",/ View  Ent Open  Bs Back");
 }

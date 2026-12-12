@@ -45,9 +45,10 @@ and battery voltage. The values in this image are sample data.
 
 ## View carousel
 
-![View carousel with Playing selected](screens/views.png)
+![View carousel with Playing highlighted between Recent and Settings](screens/views.png)
 
-Press **V** to open the carousel. Select a view with **`,` / `/`**.
+Press **V** to open the carousel. The center icon shows the selected view.
+Use **`,` / `/`** to move to the view on the left or right.
 Press **Enter** to open it or **Backspace** to return.
 Playback continues while the carousel is open.
 
