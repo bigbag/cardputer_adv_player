@@ -256,6 +256,74 @@ void test_root_directory_read_error_marks_card_unavailable() {
   TEST_ASSERT_FALSE(app.browser_.sdOk());
 }
 
+void test_recent_keeps_a_case_variant_beyond_the_browser_byte_limit() {
+  App app;
+  const std::string prefix = "/" + std::string(246, 'a');
+  const auto saved = prefix + u8"\u026b\u026b.mp3";
+  const auto renamed = prefix + u8"\u2c62\u2c62.mp3";
+  seed(renamed.c_str());
+  sdMock.failOpenRead.insert(saved);
+  app.settings_.setLastPath(saved.c_str());
+  app.settings_.setLastPositionMs(123456);
+  app.browser_.begin();
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(FileStatus::Missing),
+                        static_cast<int>(app.browser_.fileStatus("/missing.mp3")));
+  app.playRecent();
+  TEST_ASSERT_EQUAL_UINT(1, app.settings_.recentCount());
+  TEST_ASSERT_EQUAL_STRING(saved.c_str(), app.settings_.lastPath());
+  TEST_ASSERT_EQUAL_UINT32(123456, app.settings_.lastPositionMs());
+  TEST_ASSERT_TRUE(app.browser_.sdOk());
+}
+
+void test_unsupported_recent_path_keeps_browse_available() {
+  App app;
+  seed("/ song.mp3");
+  seed("/song.mp3");
+  app.browser_.begin();
+  app.settings_.setLastPath("/ song.mp3");
+  app.settings_.setLastPositionMs(123456);
+  app.playRecent();
+  TEST_ASSERT_EQUAL_UINT(1, app.settings_.recentCount());
+  TEST_ASSERT_EQUAL_STRING("/ song.mp3", app.settings_.recentEntry(0)->path);
+  TEST_ASSERT_EQUAL_UINT32(123456, app.settings_.recentEntry(0)->positionMs);
+  TEST_ASSERT_EQUAL_STRING("", app.player_.currentPath());
+  TEST_ASSERT_TRUE(app.browser_.sdOk());
+  TEST_ASSERT_TRUE(app.browser_.listCurrent());
+  TEST_ASSERT_TRUE(app.browser_.revealPlayedFile("/song.mp3"));
+  TEST_ASSERT_EQUAL_STRING("song.mp3", app.browser_.entries()[app.browser_.cursor()].name);
+}
+
+void test_browser_skips_names_that_alias_other_entries() {
+  App app;
+  seed("/ song.mp3");
+  seed("/song.mp3");
+  seed("/ Music/one.mp3");
+  seed("/Music/one.mp3");
+  app.browser_.begin();
+  TEST_ASSERT_TRUE(app.browser_.listCurrent());
+  TEST_ASSERT_TRUE(app.browser_.truncated());
+  TEST_ASSERT_EQUAL_UINT(2, app.browser_.count());
+  TEST_ASSERT_EQUAL_STRING("Music", app.browser_.entries()[0].name);
+  TEST_ASSERT_EQUAL_STRING("song.mp3", app.browser_.entries()[1].name);
+  TEST_ASSERT_FALSE(app.browser_.openPath("/ Music"));
+  TEST_ASSERT_TRUE(app.browser_.openPath("/Music"));
+}
+
+void test_browser_rejects_an_exfat_directory_without_a_stream() {
+  App app;
+  sdMock.fatType = FAT_TYPE_EXFAT;
+  seed("/Music/a.mp3");
+  seed("/Music/b.mp3");
+  app.browser_.begin();
+  TEST_ASSERT_TRUE(app.browser_.listCurrent());
+  sdMock.badStream.insert("/Music/b.mp3");
+  TEST_ASSERT_FALSE(app.browser_.openPath("/Music"));
+  TEST_ASSERT_EQUAL_STRING("/", app.browser_.path());
+  sdMock.badStream.insert("/Music");
+  TEST_ASSERT_FALSE(app.browser_.listCurrent());
+  TEST_ASSERT_FALSE(app.browser_.sdOk());
+}
+
 void test_utf8_names_respect_byte_limit_without_partial_entries() {
   App app;
   std::string valid;
@@ -776,6 +844,10 @@ int main() {
   RUN_TEST(test_directory_read_error_restores_previous_browser_location);
   RUN_TEST(test_utf8_names_respect_byte_limit_without_partial_entries);
   RUN_TEST(test_root_directory_read_error_marks_card_unavailable);
+  RUN_TEST(test_recent_keeps_a_case_variant_beyond_the_browser_byte_limit);
+  RUN_TEST(test_unsupported_recent_path_keeps_browse_available);
+  RUN_TEST(test_browser_skips_names_that_alias_other_entries);
+  RUN_TEST(test_browser_rejects_an_exfat_directory_without_a_stream);
   RUN_TEST(test_missing_active_file_does_not_return_after_save);
   RUN_TEST(test_missing_other_file_preserves_active_file);
   RUN_TEST(test_sd_retry_does_not_overwrite_loaded_bookmark);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Arduino.h"
+#include "exfat_directory.hpp"
 #include <algorithm>
 #include <climits>
 #include <codecvt>
@@ -51,6 +52,8 @@ struct NativeSdState {
   int shortWrites = 0;
   std::set<std::string> failRenameSrc, failRemove, failList, failOpenRead;
   std::set<std::string> failAfterCreate, badLfn;
+  std::set<std::string> failAfterLink, badStream;
+  uint8_t fatType = 32;
   bool failOpenWrite = false, failMkdir = false;
   bool failSync = false, failClose = false, failRead = false;
 
@@ -69,7 +72,7 @@ class SdFs {
  public:
   bool begin(uint32_t) { return sdMock.available; }
   void end() {}
-  uint8_t fatType() const { return 32; }
+  uint8_t fatType() const { return sdMock.fatType; }
   SdFs* card() { return this; }
   bool readSector(uint32_t, uint8_t*) { return sdMock.available && !sdMock.failRead; }
   bool exists(const char* path) {
@@ -90,6 +93,11 @@ class SdFs {
     if (found == sdMock.files.end()) return false;
     if (sdMock.failAfterCreate.count(from)) {
       sdMock.files[to] = {};
+      return false;
+    }
+    if (sdMock.failAfterLink.count(from)) {
+      sdMock.files[to] = found->second;
+      sdMock.firstClusters[from] = sdMock.firstClusters[to] = 7;
       return false;
     }
     sdMock.files[to] = std::move(found->second);
@@ -136,6 +144,14 @@ class FsFile {
     if (dir->index_ == dir->entries_.size()) return false;
     const auto& path = dir->entries_[dir->index_++];
     if (sdMock.badLfn.count(path)) return false;
+    if (sdMock.fatType == FAT_TYPE_EXFAT) {
+      uint8_t stream[32] = {0xc0, 1, 0, 1};
+      if (sdMock.badStream.count(path)) stream[0] = 0xc1;
+      if (!validExFatStream(stream, sizeof(stream), 2)) {
+        dir->error_ = 1;
+        return false;
+      }
+    }
     // Directory enumeration can expose an entry whose content cannot be opened.
     const bool failed = sdMock.failOpenRead.erase(path) != 0;
     const bool ok = open(nullptr, path.c_str());

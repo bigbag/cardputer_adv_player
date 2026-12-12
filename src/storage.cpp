@@ -36,6 +36,16 @@ bool readable() {
   return card.card() && card.card()->readSector(0, sector);
 }
 
+// SdFat removes leading spaces and trailing spaces and dots from each component.
+bool exactPath(const char* path) {
+  if (!path || !*path) return false;
+  for (const char* p = path; *p; ++p) {
+    if (*p == ' ' && (p == path || p[-1] == '/')) return false;
+    if ((*p == ' ' || *p == '.') && (!p[1] || p[1] == '/')) return false;
+  }
+  return true;
+}
+
 bool sameName(const char* a, const char* b) {
   const char* endA = a + std::strlen(a);
   const char* endB = b + std::strlen(b);
@@ -66,15 +76,16 @@ bool begin(uint32_t hz) {
 }
 
 void end() { Lock lock(mutex); card.end(); }
-bool exists(const char* path) { Lock lock(mutex); return card.exists(path); }
+bool exists(const char* path) { Lock lock(mutex); return exactPath(path) && card.exists(path); }
 bool mkdir(const char* path) { Lock lock(mutex); return card.mkdir(path); }
 bool remove(const char* path) { Lock lock(mutex); return card.remove(path); }
 bool rename(const char* from, const char* to) { Lock lock(mutex); return card.rename(from, to); }
 
 Status status(const char* path) {
-  if (!path || path[0] != '/' || std::strlen(path) >= cfg::kMaxPathLen || !readable()) {
-    return Status::Unavailable;
+  if (!exactPath(path) || path[0] != '/' || std::strlen(path) >= cfg::kMaxPathLen) {
+    return Status::Unsupported;
   }
+  if (!readable()) return Status::Unavailable;
   if (exists(path)) return Status::Present;
 
   char parent[cfg::kMaxPathLen];
@@ -90,13 +101,15 @@ Status status(const char* path) {
     else *slash = '\0';
   }
   if (!directory.isDirectory()) return Status::Missing;
-  char name[cfg::kMaxNameLen];
+  EntryName name;
   bool isDirectory;
   for (;;) {
-    switch (directory.next(name, sizeof(name), isDirectory)) {
+    switch (directory.next(name, isDirectory)) {
       case Next::End: return readable() ? Status::Missing : Status::Unavailable;
       case Next::Error: return Status::Unavailable;
-      case Next::TooLong: break;
+      case Next::Skipped:
+        if (sameName(name, missing)) return Status::Unsupported;
+        break;
       case Next::Entry:
         // A listed entry that fails to open is not a confirmed deletion.
         if (sameName(name, missing)) return Status::Unavailable;
@@ -110,6 +123,7 @@ File::~File() { close(); }
 bool File::open(const char* path, Mode mode) {
   Lock lock(mutex);
   if (file_.isOpen() && !file_.close()) return false;
+  if (!exactPath(path)) return false;
   return file_.open(&card, path, mode == Mode::Read ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC);
 }
 
@@ -142,7 +156,7 @@ uint32_t File::firstCluster() const { Lock lock(mutex); return file_.firstCluste
 bool File::sync() { Lock lock(mutex); return file_.sync(); }
 bool File::close() { Lock lock(mutex); return !file_.isOpen() || file_.close(); }
 
-Next File::next(char* name, size_t capacity, bool& directory) {
+Next File::next(EntryName& name, bool& directory) {
   Lock lock(mutex);
   FsFile entry;
   const uint64_t start = file_.curPosition();
@@ -161,13 +175,11 @@ Next File::next(char* name, size_t capacity, bool& directory) {
         !isFatFileOrSubdir(&last)) return Next::End;
     return Next::Error;
   }
-  char fullName[255 * 4 + 1];
-  const size_t length = entry.getName(fullName, sizeof(fullName));
+  const size_t length = entry.getName(name, sizeof(name));
   directory = entry.isDir();
   const bool closed = entry.close();
   if (!length || !closed) return Next::Error;
-  if (length >= capacity) return Next::TooLong;
-  std::memcpy(name, fullName, length + 1);
+  if (length >= cfg::kMaxNameLen || !exactPath(name)) return Next::Skipped;
   return Next::Entry;
 }
 

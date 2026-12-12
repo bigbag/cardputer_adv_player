@@ -247,8 +247,8 @@ void Settings::load() {
   const char* path = nullptr;
   const char* candidates[] = {kConfigPath, kConfigBackupPath, kConfigLegacyPath};
   for (const char* candidate : candidates) {
-    if (!storage::exists(candidate)) continue;
     if (!f.open(candidate) || f.isDirectory()) {
+      if (storage::status(candidate) == storage::Status::Missing) continue;
       Serial.printf("[cfg] open read failed %s\n", candidate);
       return;
     }
@@ -317,10 +317,12 @@ void Settings::load() {
 }
 
 static bool prepareConfig(bool& hasMain) {
-  hasMain = storage::exists(Settings::kConfigPath);
-  if (!hasMain) return true;
+  hasMain = false;
   storage::File main;
-  if (!main.open(Settings::kConfigPath) || main.isDirectory()) return false;
+  if (!main.open(Settings::kConfigPath)) {
+    return storage::status(Settings::kConfigPath) == storage::Status::Missing;
+  }
+  if (main.isDirectory() || (!main.size() && main.firstCluster())) return false;
   hasMain = main.size() != 0;
   if (!main.close()) return false;
   return hasMain || storage::remove(Settings::kConfigPath);
@@ -332,9 +334,12 @@ static bool safeToDiscard(const char* path) {
   if (!other.open(path) || other.isDirectory()) return false;
   const uint32_t cluster = other.firstCluster();
   if (!other.close()) return false;
-  if (!cluster || !storage::exists(Settings::kConfigPath)) return true;
+  if (!cluster) return true;
   storage::File main;
-  return main.open(Settings::kConfigPath) && main.firstCluster() != cluster;
+  if (!main.open(Settings::kConfigPath)) {
+    return storage::status(Settings::kConfigPath) == storage::Status::Missing;
+  }
+  return main.firstCluster() != cluster && main.close();
 }
 
 bool Settings::save() {
@@ -350,10 +355,9 @@ bool Settings::save() {
   }
 
   // Write the temporary file before replacing the config file.
-  if (storage::exists(kConfigTmpPath)) {
-    if (!safeToDiscard(kConfigTmpPath)) return false;
-    storage::remove(kConfigTmpPath);
-  }
+  const auto tmp = storage::status(kConfigTmpPath);
+  if (tmp != storage::Status::Missing &&
+      (tmp != storage::Status::Present || !safeToDiscard(kConfigTmpPath))) return false;
 
   storage::File f;
   if (!f.open(kConfigTmpPath, storage::Mode::Write)) {
@@ -429,8 +433,10 @@ bool Settings::save() {
     return false;
   }
   if (hadMain) {
-    if (storage::exists(kConfigBackupPath) &&
-        (!safeToDiscard(kConfigBackupPath) || !storage::remove(kConfigBackupPath))) {
+    const auto backup = storage::status(kConfigBackupPath);
+    if (backup != storage::Status::Missing &&
+        (backup != storage::Status::Present || !safeToDiscard(kConfigBackupPath) ||
+         !storage::remove(kConfigBackupPath))) {
       storage::remove(kConfigTmpPath);
       return false;
     }

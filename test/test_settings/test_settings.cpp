@@ -293,6 +293,32 @@ void test_retry_does_not_unlink_shared_config_clusters() {
   }
 }
 
+void test_failed_lookup_cannot_discard_a_shared_temporary_file() {
+  for (const char* failed : {Settings::kConfigPath, Settings::kConfigTmpPath}) {
+    sdMock.reset();
+    Settings settings;
+    settings.setLastPath("/book.mp3");
+    settings.setLastPositionMs(1234);
+    TEST_ASSERT_TRUE(settings.save());
+    settings.setLastPositionMs(2000);
+    sdMock.failAfterLink.insert(Settings::kConfigTmpPath);
+    TEST_ASSERT_FALSE(settings.save());
+    const auto linked = textOf(Settings::kConfigTmpPath);
+    TEST_ASSERT_FALSE(linked.empty());
+    TEST_ASSERT_EQUAL_STRING(linked.c_str(), textOf(Settings::kConfigPath).c_str());
+    const auto backup = textOf(Settings::kConfigBackupPath);
+    TEST_ASSERT_TRUE(backup.find("last_position_ms=1234\n") != std::string::npos);
+
+    sdMock.failAfterLink.clear();
+    sdMock.failOpenRead.insert(failed);
+    settings.setLastPositionMs(3000);
+    TEST_ASSERT_FALSE(settings.save());
+    TEST_ASSERT_EQUAL_STRING(linked.c_str(), textOf(Settings::kConfigTmpPath).c_str());
+    TEST_ASSERT_EQUAL_STRING(linked.c_str(), textOf(Settings::kConfigPath).c_str());
+    TEST_ASSERT_EQUAL_STRING(backup.c_str(), textOf(Settings::kConfigBackupPath).c_str());
+  }
+}
+
 void test_restart_with_only_a_backup_recovers_and_heals() {
   Settings settings;
   settings.load();
@@ -648,6 +674,7 @@ int main() {
   RUN_TEST(test_partial_promotion_preserves_the_last_bookmark);
   RUN_TEST(test_partial_restore_does_not_hide_the_backup);
   RUN_TEST(test_retry_does_not_unlink_shared_config_clusters);
+  RUN_TEST(test_failed_lookup_cannot_discard_a_shared_temporary_file);
   RUN_TEST(test_restart_with_only_a_backup_recovers_and_heals);
   RUN_TEST(test_incomplete_tmp_file_is_never_loaded);
   RUN_TEST(test_legacy_migration_writes_config_and_removes_legacy);

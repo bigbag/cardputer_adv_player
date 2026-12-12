@@ -1,6 +1,7 @@
 #include <unity.h>
 #include <SdFat.h>
 #include "storage.hpp"
+#include "exfat_directory.hpp"
 #include <cstring>
 #include <string>
 #include <thread>
@@ -46,13 +47,17 @@ void test_directory_names_are_complete_utf8_and_errors_are_not_eof() {
   sdMock.files[oversized] = {2};
   storage::File dir;
   TEST_ASSERT_TRUE(dir.open("/"));
-  char name[256];
+  storage::EntryName name;
   bool directory = true;
   int entries = 0, skipped = 0;
   for (;;) {
-    const auto result = dir.next(name, sizeof(name), directory);
+    const auto result = dir.next(name, directory);
     if (result == storage::Next::End) break;
-    if (result == storage::Next::TooLong) { ++skipped; continue; }
+    if (result == storage::Next::Skipped) {
+      TEST_ASSERT_EQUAL_STRING(oversized.c_str() + 1, name);
+      ++skipped;
+      continue;
+    }
     TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Next::Entry), static_cast<int>(result));
     TEST_ASSERT_EQUAL_STRING(boundary.c_str() + 1, name);
     TEST_ASSERT_FALSE(directory);
@@ -62,7 +67,7 @@ void test_directory_names_are_complete_utf8_and_errors_are_not_eof() {
   TEST_ASSERT_EQUAL_INT(1, skipped);
   sdMock.failList.insert("/");
   TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Next::Error),
-                        static_cast<int>(dir.next(name, sizeof(name), directory)));
+                        static_cast<int>(dir.next(name, directory)));
 }
 
 void test_status_preserves_bookmarks_on_io_failure() {
@@ -98,6 +103,33 @@ void test_status_does_not_delete_a_case_variant_after_a_failed_lookup() {
                         static_cast<int>(storage::status(u8"/КНИГИ/Ёж.mp3")));
 }
 
+void test_open_rejects_paths_that_sdfat_would_trim() {
+  storage::File file;
+  for (const char* path : {"/ song.mp3", "/Music/ song.mp3", "/ Music/song.mp3",
+                           "/Music /song.mp3", "/Music./song.mp3"}) {
+    sdMock.files[path] = {1};
+    TEST_ASSERT_FALSE(file.openAudio(path));
+    TEST_ASSERT_FALSE(storage::exists(path));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Status::Unsupported),
+                          static_cast<int>(storage::status(path)));
+  }
+  sdMock.files["/My Music/my song.mp3"] = {2};
+  TEST_ASSERT_TRUE(file.openAudio("/My Music/my song.mp3"));
+  TEST_ASSERT_EQUAL_INT(2, file.read());
+}
+
+void test_exfat_stream_must_follow_the_file_record() {
+  uint8_t stream[32] = {0xc0, 1, 0, 15};
+  TEST_ASSERT_TRUE(validExFatStream(stream, 32, 2));
+  TEST_ASSERT_FALSE(validExFatStream(stream, 0, 2));
+  TEST_ASSERT_FALSE(validExFatStream(stream, 31, 2));
+  stream[3] = 16;
+  TEST_ASSERT_FALSE(validExFatStream(stream, 32, 2));
+  TEST_ASSERT_TRUE(validExFatStream(stream, 32, 3));
+  stream[0] = 0xc1;
+  TEST_ASSERT_FALSE(validExFatStream(stream, 32, 3));
+}
+
 void test_fat_checksum_failure_is_not_a_complete_listing() {
   sdMock.files["/a.mp3"] = {1};
   sdMock.files["/broken name.mp3"] = {2};
@@ -105,13 +137,13 @@ void test_fat_checksum_failure_is_not_a_complete_listing() {
   sdMock.badLfn.insert("/broken name.mp3");
   storage::File dir;
   TEST_ASSERT_TRUE(dir.open("/"));
-  char name[256];
+  storage::EntryName name;
   bool folder;
   TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Next::Entry),
-                        static_cast<int>(dir.next(name, sizeof(name), folder)));
+                        static_cast<int>(dir.next(name, folder)));
   TEST_ASSERT_EQUAL_STRING("a.mp3", name);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Next::Error),
-                        static_cast<int>(dir.next(name, sizeof(name), folder)));
+                        static_cast<int>(dir.next(name, folder)));
   sdMock.failOpenRead.insert("/z.mp3");
   TEST_ASSERT_EQUAL_INT(static_cast<int>(storage::Status::Unavailable),
                         static_cast<int>(storage::status("/z.mp3")));
@@ -149,6 +181,8 @@ int main() {
   RUN_TEST(test_directory_names_are_complete_utf8_and_errors_are_not_eof);
   RUN_TEST(test_status_preserves_bookmarks_on_io_failure);
   RUN_TEST(test_status_does_not_delete_a_case_variant_after_a_failed_lookup);
+  RUN_TEST(test_open_rejects_paths_that_sdfat_would_trim);
+  RUN_TEST(test_exfat_stream_must_follow_the_file_record);
   RUN_TEST(test_fat_checksum_failure_is_not_a_complete_listing);
   RUN_TEST(test_playback_reads_survive_concurrent_settings_writes);
   return UNITY_END();

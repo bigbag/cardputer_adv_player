@@ -153,6 +153,8 @@ product:
 - **`SdBrowser`** lists FAT16, FAT32, and exFAT directories through `storage`.
   It opens folders. It finds the next or previous audio file in the current folder.
 - **`storage`** uses SdFat 2.3.1 with UTF-8 file names.
+  PlatformIO builds a copy of `ExFatFile.cpp` with a stream entry check.
+  If the stream entry is missing or invalid, the directory scan reports a read error.
   One mutex protects filesystem operations across the application and audio task.
   Directory scans release it between entries. Audio reads release it between calls.
   File handles close their resources before the card unmounts.

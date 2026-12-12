@@ -69,6 +69,7 @@ FileStatus SdBrowser::fileStatus(const char* absPath) {
   switch (storage::status(absPath)) {
     case storage::Status::Present: return FileStatus::Present;
     case storage::Status::Missing: return FileStatus::Missing;
+    case storage::Status::Unsupported: return FileStatus::Unsupported;
     case storage::Status::Unavailable:
       sdOk_ = false;
       return FileStatus::Unavailable;
@@ -89,17 +90,17 @@ bool SdBrowser::listCurrent() {
   }
 
   bool readFailed = false;
-  char name[cfg::kMaxNameLen];
+  storage::EntryName name;
   while (true) {
     bool isDir = false;
-    const storage::Next result = dir.next(name, sizeof(name), isDir);
+    const storage::Next result = dir.next(name, isDir);
     if (result == storage::Next::End) break;
     if (result == storage::Next::Error) {
       truncated_ = true;
       readFailed = true;
       break;
     }
-    if (result == storage::Next::TooLong) {
+    if (result == storage::Next::Skipped) {
       truncated_ = true;
       continue;
     }

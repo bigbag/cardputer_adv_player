@@ -7,8 +7,9 @@
 namespace storage {
 
 enum class Mode { Read, Write };
-enum class Next { Entry, End, TooLong, Error };
-enum class Status { Present, Missing, Unavailable };
+enum class Next { Entry, End, Skipped, Error };
+using EntryName = char[255 * 4 + 1];
+enum class Status { Present, Missing, Unsupported, Unavailable };
 
 bool begin(uint32_t hz);
 // Stop the audio task and close all files before unmounting.
@@ -40,7 +41,7 @@ class File {
   uint32_t firstCluster() const;
   bool sync();
   bool close();
-  Next next(char* name, size_t capacity, bool& directory);
+  Next next(EntryName& name, bool& directory);
 
  private:
   FsFile file_;

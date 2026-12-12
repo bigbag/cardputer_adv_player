@@ -32,7 +32,7 @@ void App::begin() {
 
   applySettings();
   // Create the config file if the card does not contain one.
-  if (browser_.sdOk() && !storage::exists(Settings::kConfigPath)) {
+  if (browser_.sdOk() && storage::status(Settings::kConfigPath) == storage::Status::Missing) {
     saveSettings(true);
   }
 
@@ -528,6 +528,10 @@ void App::playRecent() {
   const uint32_t startPosition = e->positionMs;
 
   const FileStatus status = browser_.fileStatus(path);
+  if (status == FileStatus::Unsupported) {
+    ui_.showToast("Unsupported path", millis());
+    return;
+  }
   if (status == FileStatus::Unavailable) {
     ui_.showToast("No SD card", millis());
     return;

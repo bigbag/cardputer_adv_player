@@ -2,7 +2,7 @@
 #include "types.hpp"
 #include "browser_history.hpp"
 
-enum class FileStatus { Present, Missing, Unavailable };
+enum class FileStatus { Present, Missing, Unsupported, Unavailable };
 
 class SdBrowser {
  public:

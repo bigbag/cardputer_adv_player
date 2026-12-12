@@ -100,6 +100,8 @@ If the device shows **No SD card**, do this:
 
 The browser starts at the SD card root. It supports nested folders.
 The browser skips names that start with `.`.
+It also skips names that start with a space or end with a space or period.
+Rename these files and folders before playback. Spaces inside names are supported.
 
 File and folder names use UTF-8. The browser and player use the bundled
 `efontJA_16` font for these names and for controls. The font includes Russian letters
